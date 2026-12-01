@@ -63,6 +63,7 @@ class TrellisBackend(SplatBackend):
         os.environ.setdefault("HF_HOME", str(settings.CACHE_DIR / "huggingface"))
         os.environ.setdefault("TORCH_HOME", str(settings.CACHE_DIR / "torch"))
         os.environ.setdefault("SPCONV_ALGO", "native")
+        os.environ.setdefault("ATTN_BACKEND", "sdpa")
         os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
         from trellis.pipelines import TrellisImageTo3DPipeline  # type: ignore
