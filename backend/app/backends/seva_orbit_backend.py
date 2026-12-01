@@ -174,60 +174,104 @@ class SevaOrbitBackend(SplatBackend):
             tail = (proc.stderr or proc.stdout or "").strip()[-1800:]
             raise RuntimeError(f"SEVA orbit generation failed (exit {proc.returncode}): {tail}")
 
-        # Locate rendered orbit video or frames from SEVA's work_dirs output
+        # Locate rendered orbit video from SEVA's work_dirs output
         search_root = seva_out_dir if seva_out_dir.exists() else out_dir
         mp4s = sorted(search_root.rglob("*.mp4"))
         if mp4s:
             shutil.copy2(mp4s[0], orbit_video_out)
 
-        frame_paths = sorted(
-            [
-                p
-                for p in search_root.rglob("*.png")
-                if "samples-rgb" in str(p).lower() or "sample" in str(p).lower() or "frame" in str(p).lower()
-            ]
-        )
-        if len(frame_paths) < 4 and mp4s:
-            # Extract frames from SEVA's output mp4
-            frames_dir = work_dir / "extracted_frames"
-            frames_dir.mkdir(parents=True, exist_ok=True)
-            subprocess.run(
-                ["ffmpeg", "-y", "-i", str(mp4s[0]), str(frames_dir / "frame_%04d.png")],
-                capture_output=True,
-                check=True,
-            )
-            frame_paths = sorted(frames_dir.glob("frame_*.png"))
+        # Primary path: load EXACT frames, c2ws, and intrinsics directly from SEVA's transforms.json
+        frame_paths: list[Path] = []
+        c2w_rows: list[np.ndarray] = []
+        k_rows: list[np.ndarray] = []
 
-        if len(frame_paths) < 4:
-            raise RuntimeError(
-                f"SEVA finished but fewer than 4 orbit frames were found in {search_root}."
-            )
-
-        # Try to load SEVA's exported camera poses if present, otherwise use exact orbit poses
-        c2ws: np.ndarray | None = None
-        ks: np.ndarray | None = None
-        transforms_files = list(search_root.rglob("transforms*.json"))
+        transforms_files = sorted(search_root.rglob("transforms*.json"))
         if transforms_files:
+            tf_path = transforms_files[0]
             try:
-                meta = json.loads(transforms_files[0].read_text(encoding="utf-8"))
-                frames_meta = meta.get("frames", [])
-                if len(frames_meta) == len(frame_paths):
-                    c2ws = np.stack(
-                        [np.array(f["transform_matrix"], dtype=np.float32) for f in frames_meta],
-                        axis=0,
+                meta = json.loads(tf_path.read_text(encoding="utf-8"))
+                for f in meta.get("frames", []):
+                    rel = f.get("file_path")
+                    mat = f.get("transform_matrix")
+                    if not rel or mat is None:
+                        continue
+                    img_file = (tf_path.parent / rel).resolve()
+                    if not img_file.exists():
+                        continue
+                    c2w = np.array(mat, dtype=np.float32)
+                    if c2w.shape == (3, 4):
+                        c2w = np.vstack([c2w, np.array([[0, 0, 0, 1]], dtype=np.float32)])
+                    fl_x = float(f.get("fl_x", 500.0))
+                    fl_y = float(f.get("fl_y", fl_x))
+                    cx = float(f.get("cx", float(f.get("w", 576)) * 0.5))
+                    cy = float(f.get("cy", float(f.get("h", 576)) * 0.5))
+                    k = np.array(
+                        [[fl_x, 0.0, cx], [0.0, fl_y, cy], [0.0, 0.0, 1.0]],
+                        dtype=np.float32,
                     )
-            except Exception:
-                c2ws = None
+                    frame_paths.append(img_file)
+                    c2w_rows.append(c2w)
+                    k_rows.append(k)
+                logger.info(
+                    "Loaded %d exact posed frames from SEVA transforms.json (%s)",
+                    len(frame_paths),
+                    tf_path,
+                )
+            except Exception as exc:
+                logger.warning("Failed to parse SEVA transforms.json: %s", exc)
+                frame_paths, c2w_rows, k_rows = [], [], []
 
-        sample_im = Image.open(frame_paths[0])
-        fw, fh = sample_im.size
-        default_c2ws, default_ks = _build_orbit_cameras(
-            num_frames=len(frame_paths), radius=2.0, elevation_deg=5.0, img_w=fw, img_h=fh
-        )
-        if c2ws is None:
-            c2ws = default_c2ws
-        if ks is None:
-            ks = default_ks
+        if len(frame_paths) >= 4:
+            c2ws = np.stack(c2w_rows, axis=0)
+            ks = np.stack(k_rows, axis=0)
+        else:
+            # Fallback if transforms.json was absent
+            frame_paths = sorted(
+                [
+                    p
+                    for p in search_root.rglob("*.png")
+                    if "samples-rgb" in str(p).lower()
+                    or "sample" in str(p).lower()
+                    or "frame" in str(p).lower()
+                ]
+            )
+            if len(frame_paths) < 4 and mp4s:
+                frames_dir = work_dir / "extracted_frames"
+                frames_dir.mkdir(parents=True, exist_ok=True)
+                subprocess.run(
+                    ["ffmpeg", "-y", "-i", str(mp4s[0]), str(frames_dir / "frame_%04d.png")],
+                    capture_output=True,
+                    check=True,
+                )
+                frame_paths = sorted(frames_dir.glob("frame_*.png"))
+
+            if len(frame_paths) < 4:
+                raise RuntimeError(
+                    f"SEVA finished but fewer than 4 orbit frames were found in {search_root}."
+                )
+
+            sample_im = Image.open(frame_paths[0])
+            fw, fh = sample_im.size
+            c2ws, ks = _build_orbit_cameras(
+                num_frames=len(frame_paths), radius=2.0, elevation_deg=5.0, img_w=fw, img_h=fh
+            )
+
+        # Center the scene around SEVA's triangulated camera lookat point so the 3D viewer
+        # orbits cleanly around the subjects at (0, 0, 0).
+        origins = c2ws[:, :3, 3]
+        viewdirs = c2ws[:, :3, 2]
+        viewdirs = viewdirs / (np.linalg.norm(viewdirs, axis=-1, keepdims=True) + 1e-8)
+        eye = np.eye(3, dtype=np.float32)[None, :, :]
+        proj = eye - viewdirs[:, :, None] * viewdirs[:, None, :]
+        lhs = proj.sum(axis=0)
+        rhs = (proj @ origins[:, :, None]).sum(axis=0)[:, 0]
+        try:
+            lookat_center = np.linalg.lstsq(lhs, rhs, rcond=None)[0].astype(np.float32)
+        except Exception:
+            lookat_center = origins.mean(axis=0).astype(np.float32)
+
+        c2ws = c2ws.copy()
+        c2ws[:, :3, 3] = c2ws[:, :3, 3] - lookat_center[None, :]
 
         return frame_paths, c2ws, ks
 

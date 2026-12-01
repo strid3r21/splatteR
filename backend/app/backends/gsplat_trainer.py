@@ -164,19 +164,24 @@ def train_gsplat_from_orbit(
     viewmats = torch.linalg.inv(c2w_t)
     ks_t = torch.from_numpy(ks_list.astype(np.float32)).to(device)
 
+    # Derive actual scene radius from camera ring distance to origin
+    cam_dists = np.linalg.norm(c2w_list[:, :3, 3], axis=-1)
+    orbit_radius = float(np.median(cam_dists)) if len(cam_dists) > 0 else scene_radius
+    eff_radius = max(0.4, orbit_radius * 0.75)
+
     # Initialize Gaussians: dense core around subject + outer background shell
     n_core = int(num_points * 0.72)
     n_shell = num_points - n_core
 
     rng = np.random.default_rng(42)
     # Core volume (Gaussian ball around origin)
-    core_pts = rng.normal(0.0, scene_radius * 0.38, size=(n_core, 3)).astype(np.float32)
-    core_pts = np.clip(core_pts, -scene_radius, scene_radius)
+    core_pts = rng.normal(0.0, eff_radius * 0.35, size=(n_core, 3)).astype(np.float32)
+    core_pts = np.clip(core_pts, -eff_radius, eff_radius)
 
     # Outer spherical shell for surrounding scenery/background
     u = rng.uniform(-1.0, 1.0, size=n_shell)
     theta = rng.uniform(0.0, 2.0 * math.pi, size=n_shell)
-    r_shell = rng.uniform(scene_radius * 0.9, scene_radius * 2.2, size=n_shell)
+    r_shell = rng.uniform(orbit_radius * 1.15, orbit_radius * 2.6, size=n_shell)
     sin_phi = np.sqrt(np.maximum(1.0 - u * u, 0.0))
     shell_pts = np.stack(
         [
@@ -190,13 +195,13 @@ def train_gsplat_from_orbit(
     init_pts = np.concatenate([core_pts, shell_pts], axis=0)
     means = torch.nn.Parameter(torch.from_numpy(init_pts).to(device))
     scales = torch.nn.Parameter(
-        torch.full((num_points, 3), math.log(scene_radius * 0.018), device=device)
+        torch.full((num_points, 3), math.log(eff_radius * 0.014), device=device)
     )
     quats = torch.nn.Parameter(torch.zeros((num_points, 4), device=device))
     with torch.no_grad():
         quats[:, 0] = 1.0
-    opacities = torch.nn.Parameter(torch.full((num_points,), -1.2, device=device))
-    colors = torch.nn.Parameter(torch.full((num_points, 3), 0.5, device=device))
+    opacities = torch.nn.Parameter(torch.full((num_points,), -1.5, device=device))
+    colors = torch.nn.Parameter(torch.zeros((num_points, 3), device=device))
 
     optimizer = torch.optim.Adam(
         [
@@ -248,10 +253,27 @@ def train_gsplat_from_orbit(
         l1 = F.l1_loss(pred, gt)
         ssim = _ssim_loss(pred, gt)
         # Mild scale regularization prevents giant blurry floater blobs
-        scale_reg = 0.002 * scales_exp.mean()
+        scale_reg = 0.005 * scales_exp.mean()
         loss = 0.8 * l1 + 0.2 * ssim + scale_reg
         loss.backward()
         optimizer.step()
+
+        # Recycle dead/transparent floaters onto opaque surfaces during early-mid training
+        if step in (450, 900, 1350):
+            with torch.no_grad():
+                op_sig = torch.sigmoid(opacities)
+                dead = op_sig < 0.02
+                alive = op_sig > 0.25
+                n_dead = int(dead.sum().item())
+                n_alive = int(alive.sum().item())
+                if n_dead > 0 and n_alive > 100:
+                    alive_idx = torch.nonzero(alive, as_tuple=False).squeeze(-1)
+                    pick = alive_idx[torch.randint(0, n_alive, (n_dead,), device=device)]
+                    jitter = torch.randn((n_dead, 3), device=device) * (eff_radius * 0.012)
+                    means[dead] = means[pick] + jitter
+                    scales[dead] = scales[pick] - 0.25
+                    opacities[dead] = -0.8
+                    colors[dead] = colors[pick]
 
         # Decay position LR smoothly for crisp convergence
         if step == int(iterations * 0.5):
