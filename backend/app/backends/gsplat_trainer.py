@@ -208,7 +208,6 @@ def train_gsplat_from_orbit(
         ]
     )
 
-    bg_color = torch.zeros((1, 3), device=device)
     logger.info(
         "Training unified gsplat 3DGS (%d views, %dx%d, %d Gaussians, %d iters)...",
         n_views,
@@ -242,7 +241,6 @@ def train_gsplat_from_orbit(
             Ks=ks_t[v_idx : v_idx + 1],
             width=img_w,
             height=img_h,
-            backgrounds=bg_color,
         )
         pred = renders[0]
         gt = gt_images[v_idx]
