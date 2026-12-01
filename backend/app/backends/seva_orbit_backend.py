@@ -331,6 +331,40 @@ class SevaOrbitBackend(SplatBackend):
                     c2ws = np.concatenate([c2ws, np.stack(extra_c2ws, axis=0)], axis=0)
                     ks = np.concatenate([ks, np.stack(extra_ks, axis=0)], axis=0)
 
+            # Optional VLM multi-view consistency critic before gsplat training
+            frame_weights: list[float] | None = None
+            vlm_client = params.get("_vlm_client")
+            vlm_model = str(params.get("vlm_model") or "").strip() or None
+            if (
+                params.get("use_vlm")
+                and params.get("vlm_critique", True)
+                and vlm_client is not None
+                and getattr(vlm_client, "configured", False)
+            ):
+                if callable(progress_cb):
+                    progress_cb(50, "VLM critiquing orbit frames for 3D consistency...")
+                try:
+                    orig_im = Image.open(image_path).convert("RGB")
+                    scores = vlm_client.critique_orbit_frames(
+                        original_image=orig_im,
+                        frame_paths=frame_paths,
+                        model_override=vlm_model,
+                    )
+                    if scores:
+                        frame_weights = [scores.get(i, 0.85) for i in range(len(frame_paths))]
+                        dropped = sum(1 for w in frame_weights if w < 0.25)
+                        logger.info(
+                            "VLM frame critic scored %d frames (dropped %d low-quality frames)",
+                            len(frame_weights),
+                            dropped,
+                        )
+                        vlm_meta = params.get("_vlm_meta")
+                        if isinstance(vlm_meta, dict):
+                            vlm_meta["critic_scores"] = [round(w, 2) for w in frame_weights]
+                            vlm_meta["critic_dropped_frames"] = dropped
+                except Exception as exc:
+                    logger.warning("VLM orbit frame critique skipped: %s", exc)
+
             gc.collect()
             if callable(progress_cb):
                 progress_cb(55, "Starting unified gsplat 3DGS training...")
@@ -344,4 +378,5 @@ class SevaOrbitBackend(SplatBackend):
                 scene_radius=1.6,
                 gpu_index=gpu_index,
                 progress_cb=progress_cb,
+                frame_weights=frame_weights,
             )

@@ -97,6 +97,11 @@ export async function generateScene(opts: {
   numFrames?: number;
   iterations?: number;
   gpuIndex?: number;
+  useVlm?: boolean;
+  vlmModel?: string;
+  floatOverlays?: boolean;
+  vlmCritique?: boolean;
+  compositional?: boolean;
 }): Promise<SceneRecord> {
   const form = new FormData();
   form.append("file", opts.file);
@@ -110,6 +115,11 @@ export async function generateScene(opts: {
   if (opts.numFrames !== undefined) form.append("num_frames", String(opts.numFrames));
   if (opts.iterations !== undefined) form.append("iterations", String(opts.iterations));
   if (opts.gpuIndex !== undefined) form.append("gpu_index", String(opts.gpuIndex));
+  if (opts.useVlm !== undefined) form.append("use_vlm", String(opts.useVlm));
+  if (opts.vlmModel) form.append("vlm_model", opts.vlmModel);
+  if (opts.floatOverlays !== undefined) form.append("float_overlays", String(opts.floatOverlays));
+  if (opts.vlmCritique !== undefined) form.append("vlm_critique", String(opts.vlmCritique));
+  if (opts.compositional !== undefined) form.append("compositional", String(opts.compositional));
 
   const res = await fetch("/api/scenes/generate", {
     method: "POST",

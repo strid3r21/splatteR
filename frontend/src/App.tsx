@@ -114,6 +114,11 @@ export const App: React.FC = () => {
         numFrames: opts.numFrames,
         iterations: opts.iterations,
         gpuIndex: opts.gpuIndex,
+        useVlm: opts.useVlm,
+        vlmModel: opts.vlmModel,
+        floatOverlays: opts.floatOverlays,
+        vlmCritique: opts.vlmCritique,
+        compositional: opts.compositional,
       });
       setScenes((prev) => [created, ...prev]);
       setSelectedSceneId(created.id);
@@ -257,6 +262,7 @@ export const App: React.FC = () => {
             <UploadPanel
               backends={system?.backends ?? []}
               gpus={system?.gpus ?? []}
+              vlm={system?.vlm}
               selectedBackend={selectedBackend}
               onSelectBackend={setSelectedBackend}
               onGenerate={handleGenerate}

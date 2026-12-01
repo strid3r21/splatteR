@@ -123,6 +123,7 @@ def train_gsplat_from_orbit(
     scene_radius: float = 1.6,
     gpu_index: int = 0,
     progress_cb: Any = None,
+    frame_weights: list[float] | None = None,
 ) -> None:
     """Optimize a unified 3D Gaussian Splat .ply from posed orbit frames via gsplat.
 
@@ -213,9 +214,25 @@ def train_gsplat_from_orbit(
         ]
     )
 
+    # Build per-frame quality weights (e.g. from VLM orbit frame critic)
+    if frame_weights is not None and len(frame_weights) == n_views:
+        w_arr = np.array([max(0.0, float(w)) for w in frame_weights], dtype=np.float32)
+        # Drop severely corrupted frames (< 0.25) as long as we keep at least 4 views
+        keep_mask = w_arr >= 0.25
+        if int(keep_mask.sum()) >= 4:
+            w_arr = np.where(keep_mask, w_arr, 0.0)
+        if w_arr.sum() <= 0:
+            w_arr = np.ones(n_views, dtype=np.float32)
+    else:
+        w_arr = np.ones(n_views, dtype=np.float32)
+
+    sample_probs = w_arr / w_arr.sum()
+    sample_rng = np.random.default_rng(123)
+
     logger.info(
-        "Training unified gsplat 3DGS (%d views, %dx%d, %d Gaussians, %d iters)...",
+        "Training unified gsplat 3DGS (%d views, %d active, %dx%d, %d Gaussians, %d iters)...",
         n_views,
+        int((w_arr > 0).sum()),
         img_w,
         img_h,
         num_points,
@@ -227,7 +244,7 @@ def train_gsplat_from_orbit(
         if step % 6 == 0:
             v_idx = 0
         else:
-            v_idx = int(torch.randint(0, n_views, (1,)).item())
+            v_idx = int(sample_rng.choice(n_views, p=sample_probs))
 
         optimizer.zero_grad(set_to_none=True)
 
@@ -254,7 +271,8 @@ def train_gsplat_from_orbit(
         ssim = _ssim_loss(pred, gt)
         # Mild scale regularization prevents giant blurry floater blobs
         scale_reg = 0.005 * scales_exp.mean()
-        loss = 0.8 * l1 + 0.2 * ssim + scale_reg
+        frame_w = float(w_arr[v_idx]) if w_arr[v_idx] > 0 else 1.0
+        loss = frame_w * (0.8 * l1 + 0.2 * ssim) + scale_reg
         loss.backward()
         optimizer.step()
 

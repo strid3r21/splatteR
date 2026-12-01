@@ -42,6 +42,11 @@ class Settings:
     ADMIN_PASSWORD_EXPLICIT: bool = bool(os.getenv("SPLATTER_ADMIN_PASSWORD"))
     SESSION_SECRET: str | None = os.getenv("SPLATTER_SESSION_SECRET") or None
 
+    # OpenAI-compatible Vision-LLM Director (e.g. llama-swap / Ollama)
+    VLM_API_URL: str = os.getenv("SPLATTER_VLM_API_URL", "").strip()
+    VLM_MODEL: str = os.getenv("SPLATTER_VLM_MODEL", "").strip()
+    VLM_API_KEY: str = os.getenv("SPLATTER_VLM_API_KEY", "not-needed").strip()
+
     def ensure_dirs(self) -> None:
         self.DATA_DIR.mkdir(parents=True, exist_ok=True)
         (self.DATA_DIR / "scenes").mkdir(parents=True, exist_ok=True)

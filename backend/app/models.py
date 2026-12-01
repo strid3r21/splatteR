@@ -32,12 +32,20 @@ class GpuInfo(BaseModel):
     free_vram_mb: int | None = None
 
 
+class VlmStatus(BaseModel):
+    configured: bool = False
+    api_url: str = ""
+    default_model: str = ""
+    available_models: list[str] = Field(default_factory=list)
+
+
 class SystemInfo(BaseModel):
     app_name: str
     default_backend: str
     cuda_available: bool
     gpus: list[GpuInfo]
     backends: list[BackendInfo]
+    vlm: VlmStatus = Field(default_factory=VlmStatus)
 
 
 class SceneRecord(BaseModel):
@@ -58,3 +66,4 @@ class SceneRecord(BaseModel):
     ply_size_bytes: int | None = None
     camera: CameraPreset = Field(default_factory=CameraPreset)
     params: dict[str, object] = Field(default_factory=dict)
+    vlm_analysis: dict[str, object] | None = None

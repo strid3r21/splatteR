@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { CheckCircle2, Cpu, Loader2, Sparkles, Upload, AlertCircle } from "lucide-react";
-import type { BackendInfo, GpuInfo } from "../types";
+import type { BackendInfo, GpuInfo, VlmStatus } from "../types";
 
 export interface GenerateOptions {
   file: File;
@@ -13,11 +13,17 @@ export interface GenerateOptions {
   numFrames: number;
   iterations: number;
   gpuIndex: number;
+  useVlm: boolean;
+  vlmModel: string;
+  floatOverlays: boolean;
+  vlmCritique: boolean;
+  compositional: boolean;
 }
 
 interface UploadPanelProps {
   backends: BackendInfo[];
   gpus: GpuInfo[];
+  vlm?: VlmStatus;
   selectedBackend: string;
   onSelectBackend: (id: string) => void;
   onGenerate: (opts: GenerateOptions) => Promise<void>;
@@ -27,6 +33,7 @@ interface UploadPanelProps {
 export const UploadPanel: React.FC<UploadPanelProps> = ({
   backends,
   gpus,
+  vlm,
   selectedBackend,
   onSelectBackend,
   onGenerate,
@@ -48,7 +55,22 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
   const [numFrames, setNumFrames] = useState(21);
   const [iterations, setIterations] = useState(1800);
   const [gpuIndex, setGpuIndex] = useState(0);
+  const [useVlm, setUseVlm] = useState(false);
+  const [vlmModel, setVlmModel] = useState("");
+  const [floatOverlays, setFloatOverlays] = useState(true);
+  const [vlmCritique, setVlmCritique] = useState(true);
+  const [compositional, setCompositional] = useState(false);
   const [dragOver, setDragOver] = useState(false);
+
+  useEffect(() => {
+    if (vlm?.configured) {
+      setUseVlm(true);
+      if (vlm.default_model && !vlmModel) {
+        setVlmModel(vlm.default_model);
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [vlm?.configured, vlm?.default_model]);
 
   useEffect(() => {
     if (!file) {
@@ -93,6 +115,11 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
       numFrames,
       iterations,
       gpuIndex,
+      useVlm: Boolean(vlm?.configured && useVlm),
+      vlmModel: vlmModel.trim(),
+      floatOverlays,
+      vlmCritique,
+      compositional,
     });
   };
 
@@ -352,6 +379,94 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
           </select>
         </div>
       )}
+
+      <div className="vlm-card">
+        <div className="vlm-card-top">
+          <label className="vlm-toggle">
+            <input
+              type="checkbox"
+              checked={Boolean(vlm?.configured && useVlm)}
+              disabled={!vlm?.configured}
+              onChange={(e) => setUseVlm(e.target.checked)}
+            />
+            <span>VLM Director (llama-swap)</span>
+          </label>
+          <span className={`status-pill ${vlm?.configured ? "ok" : "off"}`}>
+            {vlm?.configured ? "Connected" : "Unconfigured"}
+          </span>
+        </div>
+
+        {!vlm?.configured ? (
+          <div className="vlm-hint">
+            Set <code>SPLATTER_VLM_API_URL</code> in Unraid template to enable VLM
+            overlay lifting, SEVA frame critique &amp; compositional 3DGS.
+          </div>
+        ) : (
+          useVlm && (
+            <div className="vlm-options">
+              {vlm.available_models.length > 0 ? (
+                <div className="field-group" style={{ marginTop: 6 }}>
+                  <label htmlFor="vlm-model-select">Vision-LLM Model</label>
+                  <select
+                    id="vlm-model-select"
+                    value={vlmModel}
+                    onChange={(e) => setVlmModel(e.target.value)}
+                  >
+                    {vlm.available_models.map((m) => (
+                      <option key={m} value={m}>
+                        {m}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : (
+                <div className="field-group" style={{ marginTop: 6 }}>
+                  <label htmlFor="vlm-model-input">Vision-LLM Model Alias</label>
+                  <input
+                    id="vlm-model-input"
+                    type="text"
+                    value={vlmModel}
+                    onChange={(e) => setVlmModel(e.target.value)}
+                    placeholder="e.g. qwen2.5-vl-7b"
+                  />
+                </div>
+              )}
+
+              <label className="check-row">
+                <input
+                  type="checkbox"
+                  checked={floatOverlays}
+                  onChange={(e) => setFloatOverlays(e.target.checked)}
+                />
+                <span>Float detected timestamps / 2D overlays in 3D</span>
+              </label>
+
+              {selectedBackend === "seva_orbit" && (
+                <label className="check-row">
+                  <input
+                    type="checkbox"
+                    checked={vlmCritique}
+                    onChange={(e) => setVlmCritique(e.target.checked)}
+                  />
+                  <span>Critique &amp; filter SEVA orbit frames before gsplat</span>
+                </label>
+              )}
+
+              {selectedBackend === "sharp" &&
+                backends.some((b) => b.id === "trellis" && b.available) && (
+                  <label className="check-row">
+                    <input
+                      type="checkbox"
+                      checked={compositional}
+                      onChange={(e) => setCompositional(e.target.checked)}
+                    />
+                    <span>Compositional 360° Hero (SHARP + TRELLIS)</span>
+                  </label>
+                )}
+            </div>
+          )
+        )}
+      </div>
 
       <button type="submit" className="primary-btn" disabled={!canGenerate}>
         {isSubmitting ? (

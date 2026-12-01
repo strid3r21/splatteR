@@ -11,6 +11,7 @@ import {
   Minimize2,
   Orbit,
   RotateCcw,
+  Sparkles,
 } from "lucide-react";
 import type { SceneRecord } from "../types";
 
@@ -51,6 +52,7 @@ export const SplatViewer: React.FC<SplatViewerProps> = ({ scene }) => {
   const [autoRotate, setAutoRotate] = useState(false);
   const [showSourceImage, setShowSourceImage] = useState(true);
   const [showShortcuts, setShowShortcuts] = useState(false);
+  const [showVlmInfo, setShowVlmInfo] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [upAxisIdx, setUpAxisIdx] = useState<number>(0);
   const [resetNonce, setResetNonce] = useState<number>(0);
@@ -394,6 +396,17 @@ export const SplatViewer: React.FC<SplatViewerProps> = ({ scene }) => {
             </a>
           )}
 
+          {scene.vlm_analysis && (
+            <button
+              className={`toolbar-btn ${showVlmInfo ? "active" : ""}`}
+              onClick={() => setShowVlmInfo((v) => !v)}
+              title="Toggle VLM Director Analysis"
+            >
+              <Sparkles size={15} />
+              <span>VLM</span>
+            </button>
+          )}
+
           <button
             className={`toolbar-btn ${showShortcuts ? "active" : ""}`}
             onClick={() => setShowShortcuts((v) => !v)}
@@ -410,6 +423,62 @@ export const SplatViewer: React.FC<SplatViewerProps> = ({ scene }) => {
           >
             {isFullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
           </button>
+        </div>
+      )}
+
+      {/* Toggleable VLM Director Analysis Overlay */}
+      {showVlmInfo && scene?.vlm_analysis && (
+        <div className="shortcuts-overlay" style={{ width: 380 }}>
+          <div className="shortcuts-header">
+            <span>VLM Director Analysis</span>
+            <button
+              className="icon-btn-xs"
+              onClick={() => setShowVlmInfo(false)}
+              title="Close VLM info"
+            >
+              ×
+            </button>
+          </div>
+          <div className="vlm-readout">
+            {scene.vlm_analysis.scene_type && (
+              <div>
+                <strong>Scene:</strong> {String(scene.vlm_analysis.scene_type)}
+              </div>
+            )}
+            {Array.isArray(scene.vlm_analysis.extracted_overlays) &&
+              scene.vlm_analysis.extracted_overlays.length > 0 && (
+                <div>
+                  <strong>Floated Overlays:</strong>{" "}
+                  {scene.vlm_analysis.extracted_overlays.join(", ")} (
+                  {scene.vlm_analysis.floating_overlay_splats ?? 0} splats)
+                </div>
+              )}
+            {Array.isArray(scene.vlm_analysis.layers) &&
+              scene.vlm_analysis.layers.length > 0 && (
+                <div>
+                  <strong>Depth Layers:</strong>{" "}
+                  {scene.vlm_analysis.layers
+                    .map((l: any) => `#${l.depth_rank} ${l.label}`)
+                    .join(" → ")}
+                </div>
+              )}
+            {typeof scene.vlm_analysis.critic_dropped_frames === "number" && (
+              <div>
+                <strong>SEVA Critic:</strong> filtered{" "}
+                {scene.vlm_analysis.critic_dropped_frames} drifted frame(s)
+              </div>
+            )}
+            {scene.vlm_analysis.compositional_merged && (
+              <div>
+                <strong>Compositional 3DGS:</strong> Merged 360° TRELLIS hero
+              </div>
+            )}
+            {scene.vlm_analysis.notes && (
+              <div style={{ color: "var(--text-2)" }}>
+                {String(scene.vlm_analysis.notes)}
+              </div>
+            )}
+          </div>
         </div>
       )}
 

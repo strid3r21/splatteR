@@ -22,12 +22,20 @@ export interface GpuInfo {
   free_vram_mb?: number | null;
 }
 
+export interface VlmStatus {
+  configured: boolean;
+  api_url: string;
+  default_model: string;
+  available_models: string[];
+}
+
 export interface SystemInfo {
   app_name: string;
   default_backend: string;
   cuda_available: boolean;
   gpus: GpuInfo[];
   backends: BackendInfo[];
+  vlm?: VlmStatus;
 }
 
 export interface UserInfo {
@@ -55,4 +63,5 @@ export interface SceneRecord {
   ply_size_bytes?: number | null;
   camera: CameraPreset;
   params: Record<string, unknown>;
+  vlm_analysis?: Record<string, any> | null;
 }
