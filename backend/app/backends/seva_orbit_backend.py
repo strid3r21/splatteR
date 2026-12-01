@@ -181,6 +181,11 @@ class SevaOrbitBackend(SplatBackend):
             shutil.copy2(mp4s[0], orbit_video_out)
 
         # Primary path: load EXACT frames, c2ws, and intrinsics directly from SEVA's transforms.json
+        # IMPORTANT: SEVA's demo.py converts c2ws from OpenCV -> OpenGL right before saving
+        # transforms.json (`c2ws = c2ws @ diag(1, -1, -1, 1)`), so we MUST flip Y & Z back
+        # to OpenCV convention (+X right, +Y down, +Z forward) for gsplat!
+        opengl_to_opencv = np.diag([1.0, -1.0, -1.0, 1.0]).astype(np.float32)
+
         frame_paths: list[Path] = []
         c2w_rows: list[np.ndarray] = []
         k_rows: list[np.ndarray] = []
@@ -201,10 +206,20 @@ class SevaOrbitBackend(SplatBackend):
                     c2w = np.array(mat, dtype=np.float32)
                     if c2w.shape == (3, 4):
                         c2w = np.vstack([c2w, np.array([[0, 0, 0, 1]], dtype=np.float32)])
-                    fl_x = float(f.get("fl_x", 500.0))
-                    fl_y = float(f.get("fl_y", fl_x))
-                    cx = float(f.get("cx", float(f.get("w", 576)) * 0.5))
-                    cy = float(f.get("cy", float(f.get("h", 576)) * 0.5))
+                    # Convert SEVA's saved OpenGL camera back to OpenCV (+Z forward, +Y down)
+                    c2w = c2w @ opengl_to_opencv
+
+                    with Image.open(img_file) as im_check:
+                        actual_w, actual_h = im_check.size
+                    meta_w = float(f.get("w", actual_w)) or float(actual_w)
+                    meta_h = float(f.get("h", actual_h)) or float(actual_h)
+                    sx = actual_w / meta_w
+                    sy = actual_h / meta_h
+
+                    fl_x = float(f.get("fl_x", 500.0)) * sx
+                    fl_y = float(f.get("fl_y", fl_x / max(sx, 1e-6))) * sy
+                    cx = float(f.get("cx", meta_w * 0.5)) * sx
+                    cy = float(f.get("cy", meta_h * 0.5)) * sy
                     k = np.array(
                         [[fl_x, 0.0, cx], [0.0, fl_y, cy], [0.0, 0.0, 1.0]],
                         dtype=np.float32,
@@ -213,7 +228,7 @@ class SevaOrbitBackend(SplatBackend):
                     c2w_rows.append(c2w)
                     k_rows.append(k)
                 logger.info(
-                    "Loaded %d exact posed frames from SEVA transforms.json (%s)",
+                    "Loaded %d exact OpenCV-converted posed frames from SEVA transforms.json (%s)",
                     len(frame_paths),
                     tf_path,
                 )
@@ -368,15 +383,30 @@ class SevaOrbitBackend(SplatBackend):
             gc.collect()
             if callable(progress_cb):
                 progress_cb(55, "Starting unified gsplat 3DGS training...")
-            train_gsplat_from_orbit(
+            psnr = train_gsplat_from_orbit(
                 frame_paths=frame_paths,
                 c2w_list=c2ws,
                 ks_list=ks,
                 output_ply_path=output_ply_path,
-                num_points=80_000,
+                num_points=50_000,
                 iterations=iterations,
                 scene_radius=1.6,
                 gpu_index=gpu_index,
                 progress_cb=progress_cb,
                 frame_weights=frame_weights,
             )
+
+            # Export exact viewer camera pose matching SEVA frame 0 so the 3D viewer
+            # opens upright on the exact front view and orbits cleanly around (0, 0, 0).
+            camera_override = params.get("_camera_override")
+            if isinstance(camera_override, dict) and len(c2ws) > 0:
+                cam_up = -c2ws[:, :3, 1].mean(axis=0)
+                cam_up = cam_up / (np.linalg.norm(cam_up) + 1e-8)
+                cam_pos = c2ws[0, :3, 3]
+                camera_override["camera_up"] = [round(float(v), 4) for v in cam_up]
+                camera_override["initial_position"] = [round(float(v), 4) for v in cam_pos]
+                camera_override["initial_look_at"] = [0.0, 0.0, 0.0]
+
+            vlm_meta = params.get("_vlm_meta")
+            if isinstance(vlm_meta, dict):
+                vlm_meta["gsplat_psnr_db"] = round(psnr, 2)

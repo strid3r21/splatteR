@@ -65,7 +65,10 @@ RUN git clone --depth 1 https://github.com/Stability-AI/stable-virtual-camera.gi
     pip install einops kornia omegaconf fire open-clip-torch safetensors accelerate roma viser tyro colorama splines diffusers gradio
 
 # Add open3d required by TRELLIS pipelines (kept as separate layer to preserve build cache)
-RUN pip install open3d
+RUN pip install open3d && \
+    apt-get update && apt-get install -y --no-install-recommends \
+    libegl1 libgles2 libgomp1 libosmesa6 \
+    && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 COPY backend/requirements.txt ./backend/requirements.txt

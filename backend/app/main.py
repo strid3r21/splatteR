@@ -179,6 +179,8 @@ def _run_generation_job(scene_id: str, backend_id: str, image_path: Path) -> Non
         vlm_client = VlmClient()
         run_params["_vlm_client"] = vlm_client
         run_params["_vlm_meta"] = vlm_meta
+        camera_override: dict[str, Any] = {}
+        run_params["_camera_override"] = camera_override
 
         hero_layer_bbox: list[float] | None = None
         src_w = src_h = 0
@@ -223,6 +225,19 @@ def _run_generation_job(scene_id: str, backend_id: str, image_path: Path) -> Non
                 storage.save(record)
 
         backend.generate(working_image_path, output_ply, params=run_params)
+
+        if camera_override:
+            from .models import CameraPreset
+
+            record.camera = CameraPreset(
+                camera_up=camera_override.get("camera_up", record.camera.camera_up),
+                initial_position=camera_override.get(
+                    "initial_position", record.camera.initial_position
+                ),
+                initial_look_at=camera_override.get(
+                    "initial_look_at", record.camera.initial_look_at
+                ),
+            )
 
         # Optional Compositional 3DGS: crop VLM hero -> TRELLIS 360° -> merge into SHARP scene
         if (
