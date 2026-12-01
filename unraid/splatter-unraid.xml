@@ -1,0 +1,26 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>splatteR</Name>
+  <Repository>splatter:trellis</Repository>
+  <Registry/>
+  <Network>bridge</Network>
+  <Privileged>false</Privileged>
+  <Support/>
+  <Project/>
+  <Overview>splatteR — Image-to-3D Gaussian Splat studio with an interactive WebGL 3D viewer. Supports Apple SHARP (fast scenes), SEVA 360° Orbit + gsplat (360° multi-view around subjects), and Microsoft TRELLIS (360° objects), with in-app GPU selection for multi-GPU systems.</Overview>
+  <Category>MediaApp:Photos Tools:</Category>
+  <WebUI>http://[IP]:[PORT:7077]/</WebUI>
+  <ExtraParams>--gpus all</ExtraParams>
+  <PostArgs/>
+  <CPUset/>
+  <DateInstalled/>
+  <DonateText/>
+  <DonateLink/>
+  <Requires>Unraid Nvidia Driver plugin installed</Requires>
+  <Config Name="Web UI Port" Target="8080" Default="7077" Mode="tcp" Description="Host port for the splatteR Web GUI and API (default 7077)" Type="Port" Display="always" Required="true" Mask="false">7077</Config>
+  <Config Name="Generated Scenes Data" Target="/data" Default="/mnt/user/appdata/splatter/data" Mode="rw" Description="Persistent storage for uploaded images and generated .ply Gaussian Splats" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/splatter/data</Config>
+  <Config Name="Model Weights Cache" Target="/cache" Default="/mnt/user/appdata/splatter/cache" Mode="rw" Description="Persistent cache for Torch/HuggingFace model checkpoints (avoids re-downloading)" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/splatter/cache</Config>
+  <Config Name="Hugging Face Token" Target="HF_TOKEN" Default="" Mode="" Description="Hugging Face read token (required for SEVA 360° Orbit — accept terms at huggingface.co/stabilityai/stable-virtual-camera)" Type="Variable" Display="always" Required="false" Mask="true"></Config>
+  <Config Name="NVIDIA Visible Devices" Target="NVIDIA_VISIBLE_DEVICES" Default="all" Mode="" Description="Use 'all' to select between both RTX 3090s in the Web UI, or paste a single GPU UUID to pin one card" Type="Variable" Display="always" Required="true" Mask="false">all</Config>
+  <Config Name="Default Backend" Target="SPLATTER_DEFAULT_BACKEND" Default="sharp" Mode="" Description="Default generation model: sharp, seva_orbit, trellis, or demo" Type="Variable" Display="always" Required="false" Mask="false">sharp</Config>
+</Container>

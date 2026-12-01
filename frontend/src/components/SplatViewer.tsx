@@ -1,0 +1,403 @@
+import React, { useEffect, useRef, useState } from "react";
+import * as GaussianSplats3D from "@mkkellogg/gaussian-splats-3d";
+import {
+  Box,
+  Compass,
+  Download,
+  Image as ImageIcon,
+  Loader2,
+  Maximize2,
+  Minimize2,
+  Orbit,
+  RotateCcw,
+} from "lucide-react";
+import type { SceneRecord } from "../types";
+
+interface SplatViewerProps {
+  scene: SceneRecord | null;
+}
+
+type UpAxisPreset = {
+  label: string;
+  up: [number, number, number];
+};
+
+const UP_AXIS_PRESETS: UpAxisPreset[] = [
+  { label: "Y-Down (SHARP / OpenCV)", up: [0, -1, 0] },
+  { label: "Y-Up (OpenGL)", up: [0, 1, 0] },
+  { label: "Z-Up (TRELLIS)", up: [0, 0, 1] },
+];
+
+function matchUpIndex(up: [number, number, number] | undefined): number {
+  if (!up) return 0;
+  const idx = UP_AXIS_PRESETS.findIndex(
+    (p) =>
+      Math.abs(p.up[0] - up[0]) < 0.1 &&
+      Math.abs(p.up[1] - up[1]) < 0.1 &&
+      Math.abs(p.up[2] - up[2]) < 0.1
+  );
+  return idx >= 0 ? idx : 0;
+}
+
+export const SplatViewer: React.FC<SplatViewerProps> = ({ scene }) => {
+  const wrapperRef = useRef<HTMLDivElement | null>(null);
+  const mountRef = useRef<HTMLDivElement | null>(null);
+  const viewerRef = useRef<any>(null);
+
+  const [loading, setLoading] = useState(false);
+  const [loadProgress, setLoadProgress] = useState<number>(0);
+  const [viewerError, setViewerError] = useState<string | null>(null);
+  const [autoRotate, setAutoRotate] = useState(false);
+  const [showSourceImage, setShowSourceImage] = useState(true);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [upAxisIdx, setUpAxisIdx] = useState<number>(0);
+  const [resetNonce, setResetNonce] = useState<number>(0);
+
+  // Prevent GaussianSplats3D's global window keydown listener from hijacking typing in form fields
+  useEffect(() => {
+    const guardTyping = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+      const tag = target.tagName;
+      if (
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        target.isContentEditable
+      ) {
+        e.stopPropagation();
+      }
+    };
+    document.addEventListener("keydown", guardTyping, false);
+    document.addEventListener("keyup", guardTyping, false);
+    return () => {
+      document.removeEventListener("keydown", guardTyping, false);
+      document.removeEventListener("keyup", guardTyping, false);
+    };
+  }, []);
+
+  // Sync default up axis when switching scenes
+  useEffect(() => {
+    if (scene?.camera?.camera_up) {
+      setUpAxisIdx(matchUpIndex(scene.camera.camera_up));
+    }
+  }, [scene?.id]);
+
+  // Mount & load GaussianSplats3D viewer when scene.ply_url, upAxisIdx, or resetNonce changes
+  useEffect(() => {
+    const container = mountRef.current;
+    if (!container) return;
+
+    // Clean up any existing viewer
+    const disposeViewer = async () => {
+      if (viewerRef.current) {
+        try {
+          await viewerRef.current.dispose();
+        } catch {
+          // ignore dispose error
+        }
+        viewerRef.current = null;
+      }
+      container.innerHTML = "";
+    };
+
+    if (!scene || scene.status !== "completed" || !scene.ply_url) {
+      void disposeViewer();
+      setLoading(false);
+      setViewerError(null);
+      return;
+    }
+
+    let cancelled = false;
+    setLoading(true);
+    setLoadProgress(0);
+    setViewerError(null);
+
+    const upVec = UP_AXIS_PRESETS[upAxisIdx]?.up ?? scene.camera.camera_up ?? [0, -1, 0];
+    const initPos = scene.camera.initial_position ?? [0, 0, -0.5];
+    const initLookAt = scene.camera.initial_look_at ?? [0, 0, 2.5];
+
+    const startViewer = async () => {
+      await disposeViewer();
+      if (cancelled) return;
+
+      const sharedMem =
+        typeof window !== "undefined" && Boolean(window.crossOriginIsolated);
+
+      try {
+        const viewer = new GaussianSplats3D.Viewer({
+          rootElement: container,
+          cameraUp: upVec,
+          initialCameraPosition: initPos,
+          initialCameraLookAt: initLookAt,
+          sharedMemoryForWorkers: sharedMem,
+          gpuAcceleratedSort: false,
+          integerBasedSort: true,
+          useBuiltInControls: true,
+          dynamicScene: false,
+          selfDrivenMode: true,
+        });
+
+        if (cancelled) {
+          await viewer.dispose();
+          return;
+        }
+        viewerRef.current = viewer;
+
+        await viewer.addSplatScene(scene.ply_url!, {
+          splatAlphaRemovalThreshold: 5,
+          showLoadingUI: false,
+          progressiveLoad: true,
+          onProgress: (percent: number) => {
+            if (!cancelled) setLoadProgress(Math.round(percent));
+          },
+        });
+
+        if (cancelled) {
+          await viewer.dispose();
+          return;
+        }
+
+        viewer.start();
+        if (viewer.controls) {
+          viewer.controls.autoRotate = autoRotate;
+          viewer.controls.autoRotateSpeed = 1.4;
+          viewer.controls.enableDamping = true;
+        }
+        setLoading(false);
+      } catch (err: any) {
+        if (!cancelled) {
+          setViewerError(err?.message || "Failed to load 3D Gaussian Splat.");
+          setLoading(false);
+        }
+      }
+    };
+
+    void startViewer();
+
+    return () => {
+      cancelled = true;
+      void disposeViewer();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scene?.id, scene?.status, scene?.ply_url, upAxisIdx, resetNonce]);
+
+  // Toggle auto-rotate live without reloading splat
+  useEffect(() => {
+    const viewer = viewerRef.current;
+    if (viewer?.controls) {
+      viewer.controls.autoRotate = autoRotate;
+      viewer.controls.autoRotateSpeed = 1.4;
+    }
+  }, [autoRotate]);
+
+  // Fullscreen state listener
+  useEffect(() => {
+    const onFsChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener("fullscreenchange", onFsChange);
+    return () => document.removeEventListener("fullscreenchange", onFsChange);
+  }, []);
+
+  const toggleFullscreen = async () => {
+    if (!wrapperRef.current) return;
+    if (!document.fullscreenElement) {
+      await wrapperRef.current.requestFullscreen();
+    } else {
+      await document.exitFullscreen();
+    }
+  };
+
+  const formatBytes = (bytes?: number | null) => {
+    if (!bytes) return "";
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  };
+
+  return (
+    <div ref={wrapperRef} className="viewer-shell">
+      <div ref={mountRef} className="viewer-canvas-mount" />
+
+      {/* Empty State */}
+      {!scene && (
+        <div className="viewer-overlay-center">
+          <div className="empty-state-card">
+            <Box size={40} className="accent-icon" />
+            <h2>3D Gaussian Splat Viewport</h2>
+            <p>
+              Drop an image in the sidebar and click <strong>Generate 3D Splat</strong>,
+              or import an existing <code>.ply</code> file to explore it in 3D.
+            </p>
+            <div className="controls-legend">
+              <span><strong>Left Drag</strong> Orbit</span>
+              <span><strong>Right Drag</strong> Pan</span>
+              <span><strong>Scroll</strong> Zoom</span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Generating State */}
+      {scene && (scene.status === "queued" || scene.status === "running") && (
+        <div className="viewer-overlay-center">
+          <div className="empty-state-card">
+            <Loader2 size={40} className="spin accent-icon" />
+            <h2>
+              {scene.status === "queued"
+                ? "Queued for GPU..."
+                : "Generating 3D Gaussian Splat..."}
+            </h2>
+            <p>
+              Running <strong>{scene.backend.toUpperCase()}</strong> on{" "}
+              <code>{scene.name}</code>. First run may download model weights to your
+              cache volume.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Failed State */}
+      {scene && scene.status === "failed" && (
+        <div className="viewer-overlay-center">
+          <div className="empty-state-card error-card">
+            <h2>Generation Failed</h2>
+            <p className="error-pre">{scene.error || "Unknown error occurred."}</p>
+          </div>
+        </div>
+      )}
+
+      {/* Loading PLY State */}
+      {loading && scene?.status === "completed" && (
+        <div className="viewer-loading-pill">
+          <Loader2 size={16} className="spin" />
+          <span>
+            Loading 3D Splat{loadProgress > 0 ? ` (${loadProgress}%)` : "..."}
+          </span>
+        </div>
+      )}
+
+      {/* Viewer Error */}
+      {viewerError && (
+        <div className="viewer-overlay-center">
+          <div className="empty-state-card error-card">
+            <h2>Viewer Error</h2>
+            <p className="error-pre">{viewerError}</p>
+          </div>
+        </div>
+      )}
+
+      {/* Top-Left Scene Info Badge */}
+      {scene && scene.status === "completed" && (
+        <div className="viewer-hud-top-left">
+          <span className="hud-title">{scene.name}</span>
+          <span className="hud-badge">{scene.backend}</span>
+          {scene.ply_size_bytes && (
+            <span className="hud-meta">{formatBytes(scene.ply_size_bytes)}</span>
+          )}
+          {scene.duration_seconds !== null && scene.duration_seconds !== undefined && (
+            <span className="hud-meta">{scene.duration_seconds}s</span>
+          )}
+        </div>
+      )}
+
+      {/* Top-Right Source Image / SEVA Orbit Video PiP */}
+      {scene && (scene.orbit_url || scene.image_url) && showSourceImage && (
+        <div className="source-pip">
+          <div className="source-pip-header">
+            <span>{scene.orbit_url ? "SEVA 360° Orbit" : "Source Image"}</span>
+            <button
+              className="icon-btn-xs"
+              onClick={() => setShowSourceImage(false)}
+              title="Hide preview"
+            >
+              ×
+            </button>
+          </div>
+          {scene.orbit_url ? (
+            <video
+              src={scene.orbit_url}
+              autoPlay
+              loop
+              muted
+              playsInline
+              style={{ width: "100%", maxHeight: 140, display: "block", objectFit: "cover" }}
+            />
+          ) : (
+            <img src={scene.image_url!} alt={scene.name} />
+          )}
+        </div>
+      )}
+
+      {/* Bottom Floating Toolbar */}
+      {scene && scene.status === "completed" && (
+        <div className="viewer-toolbar">
+          <button
+            className="toolbar-btn"
+            onClick={() => setResetNonce((n) => n + 1)}
+            title="Reset Camera"
+          >
+            <RotateCcw size={15} />
+            <span>Reset</span>
+          </button>
+
+          <button
+            className={`toolbar-btn ${autoRotate ? "active" : ""}`}
+            onClick={() => setAutoRotate((v) => !v)}
+            title="Toggle Auto-Orbit"
+          >
+            <Orbit size={15} />
+            <span>Auto-Orbit</span>
+          </button>
+
+          <button
+            className="toolbar-btn"
+            onClick={() => setUpAxisIdx((i) => (i + 1) % UP_AXIS_PRESETS.length)}
+            title="Cycle World Up Axis"
+          >
+            <Compass size={15} />
+            <span>{UP_AXIS_PRESETS[upAxisIdx].label.split(" ")[0]}</span>
+          </button>
+
+          {scene.image_url && (
+            <button
+              className={`toolbar-btn ${showSourceImage ? "active" : ""}`}
+              onClick={() => setShowSourceImage((v) => !v)}
+              title="Toggle Source Image Preview"
+            >
+              <ImageIcon size={15} />
+              <span>Source</span>
+            </button>
+          )}
+
+          {scene.ply_url && (
+            <a
+              className="toolbar-btn"
+              href={scene.ply_url}
+              download={`${scene.name}.ply`}
+              title="Download .ply Gaussian Splat"
+            >
+              <Download size={15} />
+              <span>.PLY</span>
+            </a>
+          )}
+
+          <button
+            className="toolbar-btn"
+            onClick={() => void toggleFullscreen()}
+            title="Toggle Fullscreen"
+          >
+            {isFullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+          </button>
+        </div>
+      )}
+
+      {/* Subtle Controls Hint */}
+      {scene && scene.status === "completed" && (
+        <div className="viewer-hint">
+          Drag: Orbit · Right-Drag: Pan · Scroll: Zoom
+        </div>
+      )}
+    </div>
+  );
+};

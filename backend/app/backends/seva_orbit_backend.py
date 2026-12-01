@@ -1,0 +1,297 @@
+"""Stable Virtual Camera (SEVA) 360° Orbit + gsplat unified 3DGS backend."""
+
+from __future__ import annotations
+
+import gc
+import importlib.util
+import json
+import logging
+import math
+import os
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+from PIL import Image
+
+from ..config import settings
+from ..models import CameraPreset
+from .base import SplatBackend
+from .gsplat_trainer import train_gsplat_from_orbit
+
+logger = logging.getLogger(__name__)
+
+SEVA_REPO_DIR = Path(os.getenv("SEVA_REPO_DIR", "/opt/stable-virtual-camera"))
+
+
+def _build_orbit_cameras(
+    num_frames: int,
+    radius: float = 2.0,
+    elevation_deg: float = 5.0,
+    img_w: int = 576,
+    img_h: int = 576,
+    fov_deg: float = 54.0,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Build outside-in 360° orbit camera-to-world matrices (OpenCV) and intrinsics.
+
+    Frame 0 sits at (0, -y, -radius) looking at origin (0, 0, 0) along +Z,
+    then orbits 360° around the subject (left -> behind subjects -> right -> front).
+    """
+    focal = (0.5 * img_w) / math.tan(math.radians(fov_deg) * 0.5)
+    k = np.array(
+        [[focal, 0.0, img_w * 0.5], [0.0, focal, img_h * 0.5], [0.0, 0.0, 1.0]],
+        dtype=np.float32,
+    )
+    ks = np.repeat(k[None, :, :], num_frames, axis=0)
+
+    elev_rad = math.radians(elevation_deg)
+    c2ws: list[np.ndarray] = []
+    up_world = np.array([0.0, -1.0, 0.0], dtype=np.float32)  # OpenCV Y-down
+
+    for i in range(num_frames):
+        theta = (2.0 * math.pi * i) / num_frames
+        cam_x = radius * math.cos(elev_rad) * math.sin(theta)
+        cam_y = -radius * math.sin(elev_rad)
+        cam_z = -radius * math.cos(elev_rad) * math.cos(theta)
+        pos = np.array([cam_x, cam_y, cam_z], dtype=np.float32)
+
+        forward = -pos / (np.linalg.norm(pos) + 1e-8)
+        right = np.cross(forward, up_world)
+        right = right / (np.linalg.norm(right) + 1e-8)
+        down = np.cross(forward, right)
+        down = down / (np.linalg.norm(down) + 1e-8)
+
+        c2w = np.eye(4, dtype=np.float32)
+        c2w[:3, 0] = right
+        c2w[:3, 1] = down
+        c2w[:3, 2] = forward
+        c2w[:3, 3] = pos
+        c2ws.append(c2w)
+
+    return np.stack(c2ws, axis=0), ks
+
+
+class SevaOrbitBackend(SplatBackend):
+    """Outside-in 360° orbit via Stability AI SEVA + unified gsplat 3DGS training."""
+
+    id = "seva_orbit"
+    name = "SEVA 360° Orbit"
+    description = "360° orbit around subjects + gsplat. Supports extra views."
+    recommended_vram_gb = 24
+    scene_type = "scene"
+    default_camera = CameraPreset(
+        camera_up=[0.0, -1.0, 0.0],
+        initial_position=[0.0, -0.18, -2.0],
+        initial_look_at=[0.0, 0.0, 0.0],
+    )
+
+    def check_availability(self) -> tuple[bool, str | None]:
+        if importlib.util.find_spec("seva") is None and not (SEVA_REPO_DIR / "demo.py").exists():
+            return (
+                False,
+                "Stable Virtual Camera (SEVA) is not installed in this image. "
+                "Rebuild `splatter:sharp` or `splatter:trellis`.",
+            )
+        if importlib.util.find_spec("gsplat") is None:
+            return False, "`gsplat` is not installed in this image."
+        if not (os.getenv("HF_TOKEN") or os.getenv("HUGGING_FACE_HUB_TOKEN")):
+            return (
+                False,
+                "Requires HF_TOKEN (accept terms on Hugging Face).",
+            )
+        return True, None
+
+    def _run_seva_orbit(
+        self,
+        image_path: Path,
+        work_dir: Path,
+        num_frames: int,
+        seed: int,
+        orbit_video_out: Path,
+        gpu_index: int = 0,
+    ) -> tuple[list[Path], np.ndarray, np.ndarray]:
+        """Run SEVA to generate 360° orbit frames around the input image."""
+        env = os.environ.copy()
+        env.setdefault("HF_HOME", str(settings.CACHE_DIR / "huggingface"))
+        env.setdefault("TORCH_HOME", str(settings.CACHE_DIR / "torch"))
+        env["CUDA_VISIBLE_DEVICES"] = str(gpu_index)
+        env.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+
+        data_dir = work_dir / "seva_in"
+        out_dir = work_dir / "seva_out"
+        data_dir.mkdir(parents=True, exist_ok=True)
+        out_dir.mkdir(parents=True, exist_ok=True)
+
+        # Prepare centered square/576px input image for SEVA
+        src = Image.open(image_path).convert("RGB")
+        src.thumbnail((576, 576), Image.Resampling.LANCZOS)
+        # Make dimensions divisible by 64 for latent diffusion
+        w = max(256, (src.width // 64) * 64)
+        h = max(256, (src.height // 64) * 64)
+        src = src.resize((w, h), Image.Resampling.LANCZOS)
+        staged_img = data_dir / "input.png"
+        src.save(staged_img)
+
+        demo_script = SEVA_REPO_DIR / "demo.py"
+        task_name = "img2trajvid_s-prob"
+        save_subdir = work_dir.name
+        seva_out_dir = SEVA_REPO_DIR / "work_dirs" / "demo" / task_name / save_subdir
+
+        cmd = [
+            "python",
+            str(demo_script),
+            "--data_path",
+            str(data_dir),
+            "--task",
+            task_name,
+            "--T",
+            str(num_frames),
+            "--traj_prior",
+            "orbit",
+            "--use_traj_prior",
+            "True",
+            "--num_steps",
+            "30",
+            "--seed",
+            str(seed),
+            "--save_subdir",
+            save_subdir,
+        ]
+
+        logger.info("Running SEVA 360° orbit: %s", " ".join(cmd))
+        proc = subprocess.run(
+            cmd,
+            cwd=str(SEVA_REPO_DIR),
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            tail = (proc.stderr or proc.stdout or "").strip()[-1800:]
+            raise RuntimeError(f"SEVA orbit generation failed (exit {proc.returncode}): {tail}")
+
+        # Locate rendered orbit video or frames from SEVA's work_dirs output
+        search_root = seva_out_dir if seva_out_dir.exists() else out_dir
+        mp4s = sorted(search_root.rglob("*.mp4"))
+        if mp4s:
+            shutil.copy2(mp4s[0], orbit_video_out)
+
+        frame_paths = sorted(
+            [
+                p
+                for p in search_root.rglob("*.png")
+                if "samples-rgb" in str(p).lower() or "sample" in str(p).lower() or "frame" in str(p).lower()
+            ]
+        )
+        if len(frame_paths) < 4 and mp4s:
+            # Extract frames from SEVA's output mp4
+            frames_dir = work_dir / "extracted_frames"
+            frames_dir.mkdir(parents=True, exist_ok=True)
+            subprocess.run(
+                ["ffmpeg", "-y", "-i", str(mp4s[0]), str(frames_dir / "frame_%04d.png")],
+                capture_output=True,
+                check=True,
+            )
+            frame_paths = sorted(frames_dir.glob("frame_*.png"))
+
+        if len(frame_paths) < 4:
+            raise RuntimeError(
+                f"SEVA finished but fewer than 4 orbit frames were found in {search_root}."
+            )
+
+        # Try to load SEVA's exported camera poses if present, otherwise use exact orbit poses
+        c2ws: np.ndarray | None = None
+        ks: np.ndarray | None = None
+        transforms_files = list(search_root.rglob("transforms*.json"))
+        if transforms_files:
+            try:
+                meta = json.loads(transforms_files[0].read_text(encoding="utf-8"))
+                frames_meta = meta.get("frames", [])
+                if len(frames_meta) == len(frame_paths):
+                    c2ws = np.stack(
+                        [np.array(f["transform_matrix"], dtype=np.float32) for f in frames_meta],
+                        axis=0,
+                    )
+            except Exception:
+                c2ws = None
+
+        sample_im = Image.open(frame_paths[0])
+        fw, fh = sample_im.size
+        default_c2ws, default_ks = _build_orbit_cameras(
+            num_frames=len(frame_paths), radius=2.0, elevation_deg=5.0, img_w=fw, img_h=fh
+        )
+        if c2ws is None:
+            c2ws = default_c2ws
+        if ks is None:
+            ks = default_ks
+
+        return frame_paths, c2ws, ks
+
+    def generate(
+        self,
+        image_path: Path,
+        output_ply_path: Path,
+        params: dict[str, Any] | None = None,
+    ) -> None:
+        available, reason = self.check_availability()
+        if not available:
+            raise RuntimeError(reason or "SEVA 360° Orbit backend is unavailable.")
+
+        params = params or {}
+        seed = int(params.get("seed", 23))
+        num_frames = max(12, min(48, int(params.get("num_frames", 21))))
+        iterations = max(600, min(4000, int(params.get("iterations", 1800))))
+        gpu_index = int(params.get("gpu_index", 0))
+
+        orbit_video_out = output_ply_path.parent / "orbit.mp4"
+
+        with tempfile.TemporaryDirectory(prefix="splatter_seva_") as tmp_dir:
+            work_dir = Path(tmp_dir)
+            frame_paths, c2ws, ks = self._run_seva_orbit(
+                image_path=image_path,
+                work_dir=work_dir,
+                num_frames=num_frames,
+                seed=seed,
+                orbit_video_out=orbit_video_out,
+                gpu_index=gpu_index,
+            )
+
+            # Incorporate any user-supplied labeled reference views (left/right/back)
+            # at their corresponding orbit angles to anchor gsplat reconstruction.
+            context_views = params.get("context_views")
+            if isinstance(context_views, dict) and context_views:
+                angle_map = {"right": 90.0, "back": 180.0, "left": 270.0}
+                sample_im = Image.open(frame_paths[0])
+                fw, fh = sample_im.size
+                extra_frames: list[Path] = []
+                extra_c2ws: list[np.ndarray] = []
+                extra_ks: list[np.ndarray] = []
+                for label, path_str in context_views.items():
+                    deg = angle_map.get(label)
+                    ref_p = Path(path_str)
+                    if deg is None or not ref_p.exists():
+                        continue
+                    idx_approx = int(round((deg / 360.0) * len(frame_paths))) % len(frame_paths)
+                    extra_frames.append(ref_p)
+                    extra_c2ws.append(c2ws[idx_approx])
+                    extra_ks.append(ks[idx_approx])
+                if extra_frames:
+                    frame_paths = list(frame_paths) + extra_frames
+                    c2ws = np.concatenate([c2ws, np.stack(extra_c2ws, axis=0)], axis=0)
+                    ks = np.concatenate([ks, np.stack(extra_ks, axis=0)], axis=0)
+
+            gc.collect()
+            train_gsplat_from_orbit(
+                frame_paths=frame_paths,
+                c2w_list=c2ws,
+                ks_list=ks,
+                output_ply_path=output_ply_path,
+                num_points=80_000,
+                iterations=iterations,
+                scene_radius=1.6,
+                gpu_index=gpu_index,
+            )

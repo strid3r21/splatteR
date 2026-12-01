@@ -1,0 +1,77 @@
+services:
+  # Default: Apple SHARP (ml-sharp) — fits comfortably on RTX 4070S 12GB & RTX 3090 24GB
+  splatter:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.sharp
+    image: splatter:sharp
+    container_name: splatter
+    restart: unless-stopped
+    ports:
+      - "${SPLATTER_PORT:-7077}:8080"
+    environment:
+      - SPLATTER_DEFAULT_BACKEND=sharp
+      - SPLATTER_ENABLE_DEMO=true
+      - HF_TOKEN=${HF_TOKEN:-}
+      - NVIDIA_VISIBLE_DEVICES=${NVIDIA_VISIBLE_DEVICES:-all}
+    volumes:
+      - splatter_data:/data
+      - splatter_cache:/cache
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+  # Optional high-VRAM profile: SHARP + Microsoft TRELLIS (ideal for 24GB RTX 3090s on Unraid)
+  # Run with: docker compose --profile trellis up -d --build splatter-trellis
+  splatter-trellis:
+    profiles: ["trellis"]
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.trellis
+    image: splatter:trellis
+    container_name: splatter-trellis
+    restart: unless-stopped
+    ports:
+      - "${SPLATTER_TRELLIS_PORT:-7077}:8080"
+    environment:
+      - SPLATTER_DEFAULT_BACKEND=sharp
+      - SPLATTER_ENABLE_DEMO=true
+      - HF_TOKEN=${HF_TOKEN:-}
+      - NVIDIA_VISIBLE_DEVICES=${NVIDIA_VISIBLE_DEVICES:-all}
+    volumes:
+      - splatter_data:/data
+      - splatter_cache:/cache
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+  # Lightweight CPU-only profile for testing the WebGL 3D viewer without GPU / model weights
+  # Run with: docker compose --profile dev up -d --build splatter-dev
+  splatter-dev:
+    profiles: ["dev"]
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.dev
+    image: splatter:dev
+    container_name: splatter-dev
+    restart: unless-stopped
+    ports:
+      - "${SPLATTER_DEV_PORT:-8082}:8080"
+    environment:
+      - SPLATTER_DEFAULT_BACKEND=demo
+      - SPLATTER_ENABLE_DEMO=true
+    volumes:
+      - splatter_data:/data
+      - splatter_cache:/cache
+
+volumes:
+  splatter_data:
+  splatter_cache:

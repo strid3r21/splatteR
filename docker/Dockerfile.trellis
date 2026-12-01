@@ -1,0 +1,78 @@
+# syntax=docker/dockerfile:1.7
+
+# ---- Stage 1: Build React + Three.js WebGL frontend ----
+FROM node:22-slim AS frontend-builder
+WORKDIR /frontend
+COPY frontend/package.json ./
+RUN npm install
+COPY frontend/ ./
+RUN npm run build
+
+# ---- Stage 2: CUDA devel + Apple ml-sharp + Microsoft TRELLIS (24GB 3090 profile) ----
+FROM nvidia/cuda:12.4.1-cudnn-devel-ubuntu22.04
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    TORCH_CUDA_ARCH_LIST="8.6;8.9" \
+    SPCONV_ALGO=native \
+    SPLATTER_DATA_DIR=/data \
+    SPLATTER_CACHE_DIR=/cache \
+    SPLATTER_DEFAULT_BACKEND=sharp \
+    SPLATTER_FRONTEND_DIST=/app/frontend_dist \
+    TORCH_HOME=/cache/torch \
+    HF_HOME=/cache/huggingface
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    python3.11 \
+    python3.11-venv \
+    python3.11-dev \
+    python3-pip \
+    build-essential \
+    ninja-build \
+    git \
+    curl \
+    ffmpeg \
+    libgl1 \
+    libglib2.0-0 \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN python3.11 -m venv /opt/venv
+ENV PATH="/opt/venv/bin:$PATH"
+
+RUN pip install --upgrade pip setuptools wheel && \
+    pip install --index-url https://download.pytorch.org/whl/cu124 \
+    torch==2.4.1 torchvision==0.19.1
+
+# Install Apple ml-sharp (fast scene splats)
+RUN git clone --depth 1 https://github.com/apple-aiml-research/ml-sharp.git /opt/ml-sharp && \
+    cd /opt/ml-sharp && \
+    pip install -r requirements.txt
+
+# Install Microsoft TRELLIS (full 360° object Gaussian Splats — ideal for 24GB RTX 3090s)
+RUN git clone --recurse-submodules --depth 1 https://github.com/microsoft/TRELLIS.git /opt/TRELLIS && \
+    pip install pillow imageio imageio-ffmpeg tqdm easydict opencv-python-headless scipy ninja rembg onnxruntime trimesh xatlas pyvista pymeshfix igraph transformers huggingface_hub && \
+    pip install spconv-cu120 && \
+    pip install git+https://github.com/EasternJournalist/utils3d.git@9a4eb15e4021b67b12c460c7057d642626897ec8 && \
+    pip install --no-build-isolation git+https://github.com/autonomousvision/mip-splatting.git#subdirectory=submodules/diff-gaussian-rasterization
+
+ENV PYTHONPATH="/opt/TRELLIS:${PYTHONPATH}"
+
+# Install Stable Virtual Camera (SEVA) for 360° outside-in orbit + gsplat 3DGS
+RUN git clone --depth 1 https://github.com/Stability-AI/stable-virtual-camera.git /opt/stable-virtual-camera && \
+    sed -i 's|stabilityai/stable-diffusion-2-1-base|sd2-community/stable-diffusion-2-1-base|g' /opt/stable-virtual-camera/seva/modules/autoencoder.py && \
+    pip install --no-deps -e /opt/stable-virtual-camera && \
+    pip install einops kornia omegaconf fire open-clip-torch safetensors accelerate roma viser tyro colorama splines diffusers gradio
+
+WORKDIR /app
+COPY backend/requirements.txt ./backend/requirements.txt
+RUN pip install -r backend/requirements.txt
+
+COPY backend/ ./backend/
+COPY --from=frontend-builder /frontend/dist ./frontend_dist/
+
+RUN mkdir -p /data /cache
+
+EXPOSE 8080
+
+CMD ["uvicorn", "backend.app.main:app", "--host", "0.0.0.0", "--port", "8080"]
