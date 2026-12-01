@@ -30,11 +30,21 @@ export interface SystemInfo {
   backends: BackendInfo[];
 }
 
+export interface UserInfo {
+  username: string;
+  role: "admin" | "user";
+  created_at: string;
+  scene_count: number;
+}
+
 export interface SceneRecord {
   id: string;
   name: string;
+  owner: string;
   backend: string;
   status: "queued" | "running" | "completed" | "failed";
+  progress?: number;
+  stage?: string | null;
   created_at: string;
   completed_at?: string | null;
   duration_seconds?: number | null;

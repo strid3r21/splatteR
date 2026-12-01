@@ -5,6 +5,7 @@ import {
   Compass,
   Download,
   Image as ImageIcon,
+  Keyboard,
   Loader2,
   Maximize2,
   Minimize2,
@@ -49,6 +50,7 @@ export const SplatViewer: React.FC<SplatViewerProps> = ({ scene }) => {
   const [viewerError, setViewerError] = useState<string | null>(null);
   const [autoRotate, setAutoRotate] = useState(false);
   const [showSourceImage, setShowSourceImage] = useState(true);
+  const [showShortcuts, setShowShortcuts] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [upAxisIdx, setUpAxisIdx] = useState<number>(0);
   const [resetNonce, setResetNonce] = useState<number>(0);
@@ -238,20 +240,30 @@ export const SplatViewer: React.FC<SplatViewerProps> = ({ scene }) => {
         </div>
       )}
 
-      {/* Generating State */}
+      {/* Generating State with Progress Bar */}
       {scene && (scene.status === "queued" || scene.status === "running") && (
         <div className="viewer-overlay-center">
           <div className="empty-state-card">
-            <Loader2 size={40} className="spin accent-icon" />
+            <Loader2 size={36} className="spin accent-icon" />
             <h2>
               {scene.status === "queued"
                 ? "Queued for GPU..."
-                : "Generating 3D Gaussian Splat..."}
+                : scene.stage || "Generating 3D Gaussian Splat..."}
             </h2>
-            <p>
-              Running <strong>{scene.backend.toUpperCase()}</strong> on{" "}
-              <code>{scene.name}</code>. First run may download model weights to your
-              cache volume.
+            <div className="progress-track">
+              <div
+                className="progress-fill"
+                style={{
+                  width: `${Math.max(scene.status === "queued" ? 4 : 10, scene.progress ?? 10)}%`,
+                }}
+              />
+            </div>
+            <div className="progress-meta">
+              <span>{scene.backend.toUpperCase()} · {scene.name}</span>
+              <span>{scene.progress ?? 0}%</span>
+            </div>
+            <p style={{ marginTop: 10 }}>
+              First run may download model weights to your persistent cache volume.
             </p>
           </div>
         </div>
@@ -383,12 +395,50 @@ export const SplatViewer: React.FC<SplatViewerProps> = ({ scene }) => {
           )}
 
           <button
+            className={`toolbar-btn ${showShortcuts ? "active" : ""}`}
+            onClick={() => setShowShortcuts((v) => !v)}
+            title="Toggle Keyboard & Mouse Shortcuts"
+          >
+            <Keyboard size={15} />
+            <span>Keys</span>
+          </button>
+
+          <button
             className="toolbar-btn"
             onClick={() => void toggleFullscreen()}
             title="Toggle Fullscreen"
           >
             {isFullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
           </button>
+        </div>
+      )}
+
+      {/* Toggleable Keyboard & Mouse Shortcuts Overlay */}
+      {showShortcuts && (
+        <div className="shortcuts-overlay">
+          <div className="shortcuts-header">
+            <span>Viewer Shortcuts</span>
+            <button
+              className="icon-btn-xs"
+              onClick={() => setShowShortcuts(false)}
+              title="Close shortcuts"
+            >
+              ×
+            </button>
+          </div>
+          <div className="shortcuts-grid">
+            <kbd>Left Drag</kbd><span>Orbit camera around scene</span>
+            <kbd>Right Drag</kbd><span>Pan camera</span>
+            <kbd>Scroll</kbd><span>Zoom in / out</span>
+            <kbd>W / A / S / D</kbd><span>Move camera</span>
+            <kbd>← / →</kbd><span>Roll camera left / right</span>
+            <kbd>U</kbd><span>Show camera-up indicator</span>
+            <kbd>I</kbd><span>Toggle viewer info panel</span>
+            <kbd>C</kbd><span>Toggle center cursor</span>
+            <kbd>O</kbd><span>Toggle orthographic camera</span>
+            <kbd>P</kbd><span>Toggle point-cloud mode</span>
+            <kbd>= / -</kbd><span>Increase / decrease splat scale</span>
+          </div>
         </div>
       )}
 

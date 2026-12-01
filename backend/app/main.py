@@ -11,11 +11,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 
+from .auth import COOKIE_NAME, SESSION_TTL_SECONDS, PublicUser, UserRecord, UserStore
 from .backends import BACKENDS
 from .config import settings
 from .models import GpuInfo, SceneRecord, SystemInfo
@@ -29,6 +31,7 @@ logger = logging.getLogger("splatter")
 
 settings.ensure_dirs()
 storage = SceneStorage(settings.DATA_DIR)
+user_store = UserStore(settings.DATA_DIR)
 
 # Single-worker queue prevents concurrent GPU jobs from OOMing 12GB GPUs
 executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="splatter-worker")
@@ -139,14 +142,25 @@ def _run_generation_job(scene_id: str, backend_id: str, image_path: Path) -> Non
         return
 
     record.status = "running"
+    record.progress = 5
+    record.stage = "Starting..."
     storage.save(record)
+
+    def _report_progress(pct: int, stage: str) -> None:
+        record.progress = max(0, min(100, int(pct)))
+        record.stage = stage
+        storage.save(record)
 
     t0 = time.perf_counter()
     output_ply = storage.scene_dir(scene_id) / "scene.ply"
     try:
-        backend.generate(image_path, output_ply, params=record.params)
+        run_params = dict(record.params)
+        run_params["_progress_cb"] = _report_progress
+        backend.generate(image_path, output_ply, params=run_params)
         elapsed = round(time.perf_counter() - t0, 2)
         record.status = "completed"
+        record.progress = 100
+        record.stage = "Completed"
         record.completed_at = datetime.now(timezone.utc)
         record.duration_seconds = elapsed
         record.ply_url = f"/api/scenes/{scene_id}/splat.ply"
@@ -164,13 +178,142 @@ def _run_generation_job(scene_id: str, backend_id: str, image_path: Path) -> Non
         storage.save(record)
 
 
+class LoginRequest(BaseModel):
+    username: str
+    password: str
+
+
+class CreateUserRequest(BaseModel):
+    username: str
+    password: str
+    role: str = "user"
+
+
+class SetPasswordRequest(BaseModel):
+    password: str
+
+
+def get_current_user(request: Request) -> UserRecord:
+    token = request.cookies.get(COOKIE_NAME)
+    user = user_store.verify_session_token(token)
+    if user is None:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    return user
+
+
+def require_admin(user: UserRecord = Depends(get_current_user)) -> UserRecord:
+    if user.role != "admin":
+        raise HTTPException(status_code=403, detail="Admin access required")
+    return user
+
+
+def _get_owned_scene(scene_id: str, user: UserRecord) -> SceneRecord:
+    record = storage.get(scene_id)
+    if record is None or record.owner != user.username:
+        raise HTTPException(status_code=404, detail="Scene not found")
+    return record
+
+
 @app.get("/api/health")
 def health() -> dict[str, str]:
     return {"status": "ok", "app": settings.APP_NAME}
 
 
+@app.post("/api/auth/login", response_model=PublicUser)
+def login(body: LoginRequest, response: Response) -> PublicUser:
+    user = user_store.authenticate(body.username, body.password)
+    if user is None:
+        raise HTTPException(status_code=401, detail="Invalid username or password")
+    token = user_store.create_session_token(user.username)
+    response.set_cookie(
+        key=COOKIE_NAME,
+        value=token,
+        max_age=SESSION_TTL_SECONDS,
+        httponly=True,
+        samesite="lax",
+    )
+    return PublicUser(
+        username=user.username,
+        role=user.role,
+        created_at=user.created_at,
+        scene_count=len(storage.list_all(owner=user.username)),
+    )
+
+
+@app.post("/api/auth/logout")
+def logout(response: Response) -> JSONResponse:
+    response.delete_cookie(key=COOKIE_NAME, samesite="lax")
+    return JSONResponse({"status": "logged_out"})
+
+
+@app.get("/api/auth/me", response_model=PublicUser)
+def auth_me(user: UserRecord = Depends(get_current_user)) -> PublicUser:
+    return PublicUser(
+        username=user.username,
+        role=user.role,
+        created_at=user.created_at,
+        scene_count=len(storage.list_all(owner=user.username)),
+    )
+
+
+@app.get("/api/admin/users", response_model=list[PublicUser])
+def admin_list_users(_: UserRecord = Depends(require_admin)) -> list[PublicUser]:
+    all_scenes = storage.list_all()
+    counts: dict[str, int] = {}
+    for s in all_scenes:
+        counts[s.owner] = counts.get(s.owner, 0) + 1
+    return [
+        PublicUser(
+            username=u.username,
+            role=u.role,
+            created_at=u.created_at,
+            scene_count=counts.get(u.username, 0),
+        )
+        for u in user_store.list_users()
+    ]
+
+
+@app.post("/api/admin/users", response_model=PublicUser)
+def admin_create_user(
+    body: CreateUserRequest, _: UserRecord = Depends(require_admin)
+) -> PublicUser:
+    role = "admin" if body.role == "admin" else "user"
+    try:
+        u = user_store.create_user(body.username, body.password, role=role)  # type: ignore[arg-type]
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return PublicUser(
+        username=u.username, role=u.role, created_at=u.created_at, scene_count=0
+    )
+
+
+@app.put("/api/admin/users/{username}/password")
+def admin_set_password(
+    username: str,
+    body: SetPasswordRequest,
+    _: UserRecord = Depends(require_admin),
+) -> JSONResponse:
+    try:
+        user_store.set_password(username, body.password)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return JSONResponse({"updated": username.strip().lower()})
+
+
+@app.delete("/api/admin/users/{username}")
+def admin_delete_user(
+    username: str, admin: UserRecord = Depends(require_admin)
+) -> JSONResponse:
+    target = username.strip().lower()
+    if target == admin.username:
+        raise HTTPException(status_code=400, detail="Cannot delete your own admin account.")
+    if not user_store.delete_user(target):
+        raise HTTPException(status_code=404, detail="User not found")
+    return JSONResponse({"deleted": target})
+
+
 @app.get("/api/system", response_model=SystemInfo)
-def system_info() -> SystemInfo:
+def system_info(_: UserRecord = Depends(get_current_user)) -> SystemInfo:
     cuda_available, gpus = detect_gpus()
     return SystemInfo(
         app_name=settings.APP_NAME,
@@ -182,16 +325,15 @@ def system_info() -> SystemInfo:
 
 
 @app.get("/api/scenes", response_model=list[SceneRecord])
-def list_scenes() -> list[SceneRecord]:
-    return storage.list_all()
+def list_scenes(user: UserRecord = Depends(get_current_user)) -> list[SceneRecord]:
+    return storage.list_all(owner=user.username)
 
 
 @app.get("/api/scenes/{scene_id}", response_model=SceneRecord)
-def get_scene(scene_id: str) -> SceneRecord:
-    record = storage.get(scene_id)
-    if record is None:
-        raise HTTPException(status_code=404, detail="Scene not found")
-    return record
+def get_scene(
+    scene_id: str, user: UserRecord = Depends(get_current_user)
+) -> SceneRecord:
+    return _get_owned_scene(scene_id, user)
 
 
 @app.post("/api/scenes/generate", response_model=SceneRecord)
@@ -207,6 +349,7 @@ async def generate_scene(
     num_frames: int = Form(default=21),
     iterations: int = Form(default=1800),
     gpu_index: int = Form(default=0),
+    user: UserRecord = Depends(get_current_user),
 ) -> SceneRecord:
     chosen_backend_id = backend.strip() or _pick_default_backend()
     chosen_backend = BACKENDS.get(chosen_backend_id)
@@ -263,6 +406,7 @@ async def generate_scene(
     record = SceneRecord(
         id=scene_id,
         name=display_name,
+        owner=user.username,
         backend=chosen_backend_id,
         status="queued",
         created_at=datetime.now(timezone.utc),
@@ -287,6 +431,7 @@ async def generate_scene(
 async def import_ply(
     file: UploadFile = File(...),
     name: str = Form(default=""),
+    user: UserRecord = Depends(get_current_user),
 ) -> SceneRecord:
     original_name = file.filename or "imported.ply"
     if Path(original_name).suffix.lower() != ".ply":
@@ -302,6 +447,7 @@ async def import_ply(
     record = SceneRecord(
         id=scene_id,
         name=name.strip() or Path(original_name).stem,
+        owner=user.username,
         backend="imported",
         status="completed",
         created_at=now,
@@ -315,7 +461,10 @@ async def import_ply(
 
 
 @app.get("/api/scenes/{scene_id}/image")
-def get_scene_image(scene_id: str) -> FileResponse:
+def get_scene_image(
+    scene_id: str, user: UserRecord = Depends(get_current_user)
+) -> FileResponse:
+    _get_owned_scene(scene_id, user)
     path = storage.get_image_path(scene_id)
     if path is None:
         raise HTTPException(status_code=404, detail="Input image not found")
@@ -323,7 +472,10 @@ def get_scene_image(scene_id: str) -> FileResponse:
 
 
 @app.get("/api/scenes/{scene_id}/orbit.mp4")
-def get_scene_orbit(scene_id: str) -> FileResponse:
+def get_scene_orbit(
+    scene_id: str, user: UserRecord = Depends(get_current_user)
+) -> FileResponse:
+    _get_owned_scene(scene_id, user)
     path = storage.get_orbit_path(scene_id)
     if path is None:
         raise HTTPException(status_code=404, detail="Orbit preview video not found")
@@ -331,7 +483,10 @@ def get_scene_orbit(scene_id: str) -> FileResponse:
 
 
 @app.get("/api/scenes/{scene_id}/splat.ply")
-def get_scene_ply(scene_id: str) -> FileResponse:
+def get_scene_ply(
+    scene_id: str, user: UserRecord = Depends(get_current_user)
+) -> FileResponse:
+    _get_owned_scene(scene_id, user)
     path = storage.get_ply_path(scene_id)
     if path is None:
         raise HTTPException(status_code=404, detail="Splat .ply file not found")
@@ -343,7 +498,10 @@ def get_scene_ply(scene_id: str) -> FileResponse:
 
 
 @app.delete("/api/scenes/{scene_id}")
-def delete_scene(scene_id: str) -> JSONResponse:
+def delete_scene(
+    scene_id: str, user: UserRecord = Depends(get_current_user)
+) -> JSONResponse:
+    _get_owned_scene(scene_id, user)
     if not storage.delete(scene_id):
         raise HTTPException(status_code=404, detail="Scene not found")
     return JSONResponse({"deleted": scene_id})

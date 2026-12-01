@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import math
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import torch
@@ -121,6 +122,7 @@ def train_gsplat_from_orbit(
     iterations: int = 1800,
     scene_radius: float = 1.6,
     gpu_index: int = 0,
+    progress_cb: Any = None,
 ) -> None:
     """Optimize a unified 3D Gaussian Splat .ply from posed orbit frames via gsplat.
 
@@ -258,6 +260,10 @@ def train_gsplat_from_orbit(
             optimizer.param_groups[0]["lr"] = 5.0e-4
         elif step == int(iterations * 0.8):
             optimizer.param_groups[0]["lr"] = 1.5e-4
+
+        if (step + 1) % 100 == 0 and callable(progress_cb):
+            pct = 55 + int(40 * ((step + 1) / iterations))
+            progress_cb(pct, f"Training gsplat 3DGS ({step + 1}/{iterations} steps)...")
 
         if (step + 1) % 450 == 0:
             logger.info("gsplat step %d/%d — loss=%.4f", step + 1, iterations, float(loss.item()))

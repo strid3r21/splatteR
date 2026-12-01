@@ -12,6 +12,8 @@ services:
     environment:
       - SPLATTER_DEFAULT_BACKEND=sharp
       - SPLATTER_ENABLE_DEMO=true
+      - SPLATTER_ADMIN_USER=${SPLATTER_ADMIN_USER:-admin}
+      - SPLATTER_ADMIN_PASSWORD=${SPLATTER_ADMIN_PASSWORD:-splatter}
       - HF_TOKEN=${HF_TOKEN:-}
       - NVIDIA_VISIBLE_DEVICES=${NVIDIA_VISIBLE_DEVICES:-all}
     volumes:
@@ -40,6 +42,8 @@ services:
     environment:
       - SPLATTER_DEFAULT_BACKEND=sharp
       - SPLATTER_ENABLE_DEMO=true
+      - SPLATTER_ADMIN_USER=${SPLATTER_ADMIN_USER:-admin}
+      - SPLATTER_ADMIN_PASSWORD=${SPLATTER_ADMIN_PASSWORD:-splatter}
       - HF_TOKEN=${HF_TOKEN:-}
       - NVIDIA_VISIBLE_DEVICES=${NVIDIA_VISIBLE_DEVICES:-all}
     volumes:

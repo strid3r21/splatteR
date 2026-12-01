@@ -36,6 +36,12 @@ class Settings:
     )
     MAX_UPLOAD_MB: int = int(os.getenv("SPLATTER_MAX_UPLOAD_MB", "50"))
 
+    # Authentication & admin bootstrap (configured in Unraid template / env)
+    ADMIN_USER: str = os.getenv("SPLATTER_ADMIN_USER", "admin").strip() or "admin"
+    ADMIN_PASSWORD: str = os.getenv("SPLATTER_ADMIN_PASSWORD", "splatter")
+    ADMIN_PASSWORD_EXPLICIT: bool = bool(os.getenv("SPLATTER_ADMIN_PASSWORD"))
+    SESSION_SECRET: str | None = os.getenv("SPLATTER_SESSION_SECRET") or None
+
     def ensure_dirs(self) -> None:
         self.DATA_DIR.mkdir(parents=True, exist_ok=True)
         (self.DATA_DIR / "scenes").mkdir(parents=True, exist_ok=True)

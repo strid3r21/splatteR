@@ -242,6 +242,7 @@ class SevaOrbitBackend(SplatBackend):
             raise RuntimeError(reason or "SEVA 360° Orbit backend is unavailable.")
 
         params = params or {}
+        progress_cb = params.get("_progress_cb")
         seed = int(params.get("seed", 23))
         num_frames = max(12, min(48, int(params.get("num_frames", 21))))
         iterations = max(600, min(4000, int(params.get("iterations", 1800))))
@@ -251,6 +252,8 @@ class SevaOrbitBackend(SplatBackend):
 
         with tempfile.TemporaryDirectory(prefix="splatter_seva_") as tmp_dir:
             work_dir = Path(tmp_dir)
+            if callable(progress_cb):
+                progress_cb(15, f"Generating {num_frames}-frame 360° orbit with SEVA...")
             frame_paths, c2ws, ks = self._run_seva_orbit(
                 image_path=image_path,
                 work_dir=work_dir,
@@ -285,6 +288,8 @@ class SevaOrbitBackend(SplatBackend):
                     ks = np.concatenate([ks, np.stack(extra_ks, axis=0)], axis=0)
 
             gc.collect()
+            if callable(progress_cb):
+                progress_cb(55, "Starting unified gsplat 3DGS training...")
             train_gsplat_from_orbit(
                 frame_paths=frame_paths,
                 c2w_list=c2ws,
@@ -294,4 +299,5 @@ class SevaOrbitBackend(SplatBackend):
                 iterations=iterations,
                 scene_radius=1.6,
                 gpu_index=gpu_index,
+                progress_cb=progress_cb,
             )

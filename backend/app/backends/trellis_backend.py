@@ -85,6 +85,7 @@ class TrellisBackend(SplatBackend):
             raise RuntimeError(reason or "TRELLIS backend is not available.")
 
         params = params or {}
+        progress_cb = params.get("_progress_cb")
         seed = int(params.get("seed", 1))
         sparse_steps = int(params.get("sparse_steps", 12))
         slat_steps = int(params.get("slat_steps", 12))
@@ -93,7 +94,11 @@ class TrellisBackend(SplatBackend):
         with self._lock:
             import torch
 
+            if callable(progress_cb):
+                progress_cb(20, "Loading Microsoft TRELLIS pipeline...")
             pipeline = self._get_pipeline(gpu_index=gpu_index)
+            if callable(progress_cb):
+                progress_cb(45, "Generating 360° 3D Gaussians...")
             image = Image.open(image_path).convert("RGBA")
             outputs = pipeline.run(
                 image,

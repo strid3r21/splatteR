@@ -43,8 +43,11 @@ class SystemInfo(BaseModel):
 class SceneRecord(BaseModel):
     id: str
     name: str
+    owner: str = "admin"
     backend: str
     status: Literal["queued", "running", "completed", "failed"]
+    progress: int = 0
+    stage: str | None = None
     created_at: datetime
     completed_at: datetime | None = None
     duration_seconds: float | None = None

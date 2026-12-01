@@ -46,7 +46,7 @@ class SceneStorage:
         except Exception:
             return None
 
-    def list_all(self) -> list[SceneRecord]:
+    def list_all(self, owner: str | None = None) -> list[SceneRecord]:
         records: list[SceneRecord] = []
         if not self._scenes_dir.exists():
             return records
@@ -58,7 +58,9 @@ class SceneStorage:
                 continue
             try:
                 data = json.loads(meta_path.read_text(encoding="utf-8"))
-                records.append(SceneRecord.model_validate(data))
+                rec = SceneRecord.model_validate(data)
+                if owner is None or rec.owner == owner:
+                    records.append(rec)
             except Exception:
                 continue
         records.sort(key=lambda r: r.created_at, reverse=True)

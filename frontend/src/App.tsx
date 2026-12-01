@@ -1,19 +1,36 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Box, Cpu, FileUp, PanelLeftClose, PanelLeftOpen } from "lucide-react";
+import {
+  Box,
+  Cpu,
+  FileUp,
+  LogOut,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Shield,
+  User as UserIcon,
+} from "lucide-react";
 import {
   deleteScene,
+  fetchMe,
   fetchScene,
   fetchScenes,
   fetchSystemInfo,
   generateScene,
   importPlyFile,
+  logout,
 } from "./api";
+import { AdminUsersModal } from "./components/AdminUsersModal";
 import { GalleryPanel } from "./components/GalleryPanel";
+import { LoginScreen } from "./components/LoginScreen";
 import { SplatViewer } from "./components/SplatViewer";
 import { UploadPanel, type GenerateOptions } from "./components/UploadPanel";
-import type { SceneRecord, SystemInfo } from "./types";
+import type { SceneRecord, SystemInfo, UserInfo } from "./types";
 
 export const App: React.FC = () => {
+  const [authChecked, setAuthChecked] = useState(false);
+  const [user, setUser] = useState<UserInfo | null>(null);
+  const [showUsersModal, setShowUsersModal] = useState(false);
+
   const [system, setSystem] = useState<SystemInfo | null>(null);
   const [selectedBackend, setSelectedBackend] = useState<string>("sharp");
   const [scenes, setScenes] = useState<SceneRecord[]>([]);
@@ -23,27 +40,45 @@ export const App: React.FC = () => {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const plyInputRef = useRef<HTMLInputElement | null>(null);
 
-  const loadInitial = useCallback(async () => {
+  // Check session on load
+  useEffect(() => {
+    void (async () => {
+      try {
+        const me = await fetchMe();
+        setUser(me);
+      } catch {
+        setUser(null);
+      } finally {
+        setAuthChecked(true);
+      }
+    })();
+  }, []);
+
+  const loadWorkspace = useCallback(async () => {
     try {
       const [sys, list] = await Promise.all([fetchSystemInfo(), fetchScenes()]);
       setSystem(sys);
       setSelectedBackend(sys.default_backend);
       setScenes(list);
-      if (list.length > 0 && !selectedSceneId) {
-        setSelectedSceneId(list[0].id);
-      }
+      setSelectedSceneId(list[0]?.id ?? null);
     } catch (err: any) {
       setErrorBanner(err?.message || "Failed to connect to splatteR backend.");
     }
-  }, [selectedSceneId]);
+  }, []);
 
   useEffect(() => {
-    void loadInitial();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    if (user) {
+      void loadWorkspace();
+    } else {
+      setScenes([]);
+      setSelectedSceneId(null);
+      setSystem(null);
+    }
+  }, [user, loadWorkspace]);
 
   // Poll any queued or running jobs until finished
   useEffect(() => {
+    if (!user) return;
     const pending = scenes.filter(
       (s) => s.status === "queued" || s.status === "running"
     );
@@ -61,7 +96,7 @@ export const App: React.FC = () => {
     }, 1000);
 
     return () => window.clearInterval(timer);
-  }, [scenes]);
+  }, [scenes, user]);
 
   const handleGenerate = async (opts: GenerateOptions) => {
     setErrorBanner(null);
@@ -116,6 +151,20 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleLogout = async () => {
+    await logout();
+    setUser(null);
+    setShowUsersModal(false);
+  };
+
+  if (!authChecked) {
+    return <div className="login-shell" />;
+  }
+
+  if (!user) {
+    return <LoginScreen onSuccess={(u) => setUser(u)} />;
+  }
+
   const selectedScene = scenes.find((s) => s.id === selectedSceneId) ?? null;
 
   const gpuSummary = () => {
@@ -168,6 +217,30 @@ export const App: React.FC = () => {
             <FileUp size={15} />
             <span>Import .PLY</span>
           </button>
+
+          {user.role === "admin" && (
+            <button
+              className="secondary-btn"
+              onClick={() => setShowUsersModal(true)}
+              title="Manage Users"
+            >
+              <Shield size={14} />
+              <span>Users</span>
+            </button>
+          )}
+
+          <div className="gpu-pill" title={`Signed in as ${user.username}`}>
+            <UserIcon size={13} />
+            <span>{user.username}</span>
+          </div>
+
+          <button
+            className="icon-btn"
+            onClick={() => void handleLogout()}
+            title="Sign Out"
+          >
+            <LogOut size={16} />
+          </button>
         </div>
       </header>
 
@@ -202,6 +275,13 @@ export const App: React.FC = () => {
           <SplatViewer scene={selectedScene} />
         </main>
       </div>
+
+      {showUsersModal && (
+        <AdminUsersModal
+          currentUsername={user.username}
+          onClose={() => setShowUsersModal(false)}
+        />
+      )}
     </div>
   );
 };

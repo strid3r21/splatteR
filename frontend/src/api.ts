@@ -1,4 +1,4 @@
-import type { SceneRecord, SystemInfo } from "./types";
+import type { SceneRecord, SystemInfo, UserInfo } from "./types";
 
 async function parseError(res: Response): Promise<string> {
   try {
@@ -8,6 +8,63 @@ async function parseError(res: Response): Promise<string> {
     // ignore JSON parse failure
   }
   return `Request failed with status ${res.status}`;
+}
+
+export async function fetchMe(): Promise<UserInfo | null> {
+  const res = await fetch("/api/auth/me");
+  if (res.status === 401) return null;
+  if (!res.ok) throw new Error(await parseError(res));
+  return res.json();
+}
+
+export async function login(username: string, password: string): Promise<UserInfo> {
+  const res = await fetch("/api/auth/login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username, password }),
+  });
+  if (!res.ok) throw new Error(await parseError(res));
+  return res.json();
+}
+
+export async function logout(): Promise<void> {
+  await fetch("/api/auth/logout", { method: "POST" });
+}
+
+export async function adminListUsers(): Promise<UserInfo[]> {
+  const res = await fetch("/api/admin/users");
+  if (!res.ok) throw new Error(await parseError(res));
+  return res.json();
+}
+
+export async function adminCreateUser(
+  username: string,
+  password: string,
+  role: "admin" | "user" = "user"
+): Promise<UserInfo> {
+  const res = await fetch("/api/admin/users", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username, password, role }),
+  });
+  if (!res.ok) throw new Error(await parseError(res));
+  return res.json();
+}
+
+export async function adminSetPassword(username: string, password: string): Promise<void> {
+  const res = await fetch(`/api/admin/users/${encodeURIComponent(username)}/password`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ password }),
+  });
+  if (!res.ok) throw new Error(await parseError(res));
+}
+
+export async function adminDeleteUser(username: string): Promise<void> {
+  const res = await fetch(`/api/admin/users/${encodeURIComponent(username)}`, {
+    method: "DELETE",
+  });
+  if (!res.ok) throw new Error(await parseError(res));
 }
 
 export async function fetchSystemInfo(): Promise<SystemInfo> {

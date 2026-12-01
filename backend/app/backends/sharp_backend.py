@@ -52,6 +52,9 @@ class SharpBackend(SplatBackend):
             raise RuntimeError(reason or "SHARP backend is not available.")
 
         params = params or {}
+        progress_cb = params.get("_progress_cb")
+        if callable(progress_cb):
+            progress_cb(15, "Preparing input image...")
         device = str(params.get("device", "default"))
         gpu_index = params.get("gpu_index")
 
@@ -78,6 +81,8 @@ class SharpBackend(SplatBackend):
                 cmd.extend(["--device", device])
 
             logger.info("Running SHARP command: %s", " ".join(cmd))
+            if callable(progress_cb):
+                progress_cb(35, "Running Apple SHARP GPU inference...")
             proc = subprocess.run(
                 cmd,
                 env=env,
