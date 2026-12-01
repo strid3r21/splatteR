@@ -1,15 +1,18 @@
 <?xml version="1.0"?>
 <Container version="2">
   <Name>splatteR</Name>
-  <Repository>splatter:trellis</Repository>
-  <Registry/>
+  <Repository>ghcr.io/strid3r21/splatter:latest</Repository>
+  <Registry>https://ghcr.io/strid3r21/splatter</Registry>
   <Network>bridge</Network>
+  <Shell>bash</Shell>
   <Privileged>false</Privileged>
-  <Support/>
-  <Project/>
+  <Support>https://github.com/strid3r21/splatteR/issues</Support>
+  <Project>https://github.com/strid3r21/splatteR</Project>
   <Overview>splatteR — Image-to-3D Gaussian Splat studio with an interactive WebGL 3D viewer. Supports Apple SHARP (fast scenes), SEVA 360° Orbit + gsplat (360° multi-view around subjects), and Microsoft TRELLIS (360° objects), with in-app GPU selection for multi-GPU systems.</Overview>
   <Category>MediaApp:Photos Tools:</Category>
   <WebUI>http://[IP]:[PORT:7077]/</WebUI>
+  <TemplateURL>https://raw.githubusercontent.com/strid3r21/splatteR/main/unraid/splatter-unraid.xml</TemplateURL>
+  <Icon>https://raw.githubusercontent.com/strid3r21/splatteR/main/assets/icon.png</Icon>
   <ExtraParams>--gpus all</ExtraParams>
   <PostArgs/>
   <CPUset/>

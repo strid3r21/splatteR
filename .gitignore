@@ -17,6 +17,7 @@ cache/
 *.JPEG
 *.png
 *.PNG
+!assets/icon.png
 *.webp
 *.mp4
 *.ply

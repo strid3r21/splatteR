@@ -30,22 +30,21 @@ Open **http://localhost:7077**.
 
 ---
 
-## Unraid Deployment (Dual RTX 3090 — SHARP + SEVA + TRELLIS)
+## Unraid Deployment (Dual RTX 3090 — Auto-Updates via GHCR)
+
+Every push to `main` automatically builds and publishes updated Docker images to GitHub Container Registry:
+- `ghcr.io/strid3r21/splatter:latest` / `:trellis` — Full image (SHARP + SEVA 360° Orbit + TRELLIS)
+- `ghcr.io/strid3r21/splatter:sharp` — Lighter image (SHARP + SEVA 360° Orbit)
 
 1. Ensure the **Nvidia Driver** plugin is installed on Unraid.
-2. SSH into Unraid, clone this repo, and build the full image (includes SHARP, SEVA, and TRELLIS):
+2. In the Unraid terminal, download the template directly to your flash drive:
    ```bash
-   git clone https://github.com/strid3r21/splatteR.git /mnt/user/appdata/splatter-src
-   cd /mnt/user/appdata/splatter-src
-   docker build -f docker/Dockerfile.trellis -t splatter:trellis .
+   curl -L https://raw.githubusercontent.com/strid3r21/splatteR/main/unraid/splatter-unraid.xml \
+     -o /boot/config/plugins/dockerMan/templates-user/my-splatteR.xml
    ```
-3. Copy the Unraid template to your flash drive:
-   ```bash
-   cp /mnt/user/appdata/splatter-src/unraid/splatter-unraid.xml \
-     /boot/config/plugins/dockerMan/templates-user/my-splatteR.xml
-   ```
-4. In the Unraid Web UI, go to **Docker → Add Container → Select a template → `splatteR`**:
+3. In the Unraid Web UI, go to **Docker → Add Container → Template → `splatteR`**:
    - Paste your **Hugging Face Token** into `HF_TOKEN` (after accepting terms at `huggingface.co/stabilityai/stable-virtual-camera`).
    - Confirm **Web UI Port** is **`7077`**.
    - Leave `NVIDIA_VISIBLE_DEVICES` as `all` to pick `GPU 0` or `GPU 1` right inside the splatteR Web UI (or paste a single 3090 UUID to pin one card).
    - Click **Apply** and open **http://\<unraid-ip\>:7077**.
+4. **Updating:** Whenever new commits are pushed to `main` and the GitHub Action finishes, click **Check for Updates → apply update** right from Unraid's Docker tab!
