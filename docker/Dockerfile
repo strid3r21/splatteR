@@ -96,6 +96,26 @@ RUN python3.11 -m venv /opt/moss-venv && \
     cd /opt/moss-anypaint && /opt/moss-venv/bin/python -c "import torch, transformers; print('moss torch', torch.__version__, torch.version.cuda); from diffsynth.pipelines.moss_image import MOSSImagePipeline, MOSSImageUnit_PromptEmbedder; import pipeline, moss_model, _adapters, anypaint; from optimum.quanto import qfloat8; print('AnyPaint runtime OK, transformers', transformers.__version__)" && \
     python -c "import transformers; print('system transformers', transformers.__version__)"
 
+# FlashWorld (ICLR 2026): one photo -> consistent look-around 3DGS scene in one pass.
+# Code Apache-2.0; its checkpoint (downloaded on first use, pinned in the worker) is
+# CC-BY-NC-SA-4.0 (personal use). Needs torch 2.6 + a pinned diffusers commit, so it gets
+# its own venv. gsplat is installed for JIT compile (cached under /cache on first run).
+ARG FLASHWORLD_REV=424db4487de308a39e5137afbe85e7568a96193f
+RUN git clone https://github.com/imlixinyang/FlashWorld.git /opt/flashworld && \
+    cd /opt/flashworld && git checkout ${FLASHWORLD_REV} && rm -rf .git examples && \
+    python3.11 -m venv /opt/flashworld-venv && \
+    env -u PIP_CONSTRAINT /opt/flashworld-venv/bin/pip install --upgrade pip setuptools wheel && \
+    env -u PIP_CONSTRAINT /opt/flashworld-venv/bin/pip install --index-url https://download.pytorch.org/whl/cu124 \
+        torch==2.6.0 torchvision==0.21.0 && \
+    env -u PIP_CONSTRAINT /opt/flashworld-venv/bin/pip install triton==3.2.0 transformers==4.57.0 \
+        omegaconf==2.3.0 ninja numpy==2.2.6 einops==0.8.1 opencv-python-headless plyfile==1.1.2 \
+        ftfy==6.3.1 accelerate==1.10.1 imageio av sentencepiece protobuf jaxtyping rich pandas \
+        gradio==5.49.1 fastapi uvicorn huggingface_hub \
+        "diffusers @ git+https://github.com/huggingface/diffusers.git@447e8322f76efea55d4769cd67c372edbf0715b8" && \
+    BUILD_NO_CUDA=1 env -u PIP_CONSTRAINT /opt/flashworld-venv/bin/pip install --no-build-isolation \
+        "gsplat @ git+https://github.com/nerfstudio-project/gsplat.git@32f2a54d21c7ecb135320bb02b136b7407ae5712" && \
+    cd /opt/flashworld && /opt/flashworld-venv/bin/python -c "import torch, transformers, diffusers; assert torch.__version__.startswith('2.6.0'), torch.__version__; import app, utils, quant; from app import GenerationSystem; print('FlashWorld imports OK: torch', torch.__version__, 'diffusers', diffusers.__version__)"
+
 WORKDIR /app
 COPY backend/requirements.txt ./backend/requirements.txt
 RUN pip install -r backend/requirements.txt

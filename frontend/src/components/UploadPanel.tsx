@@ -615,6 +615,28 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
         </div>
       )}
 
+      {selectedBackend === "flashworld" && (
+        <div className="extra-options">
+          <div className="field-group">
+            <label htmlFor="fw-range-select">Look-around range</label>
+            <select
+              id="fw-range-select"
+              value={parallaxStrength}
+              onChange={(e) => setParallaxStrength(e.target.value)}
+            >
+              <option value="subtle">Subtle · ±15°</option>
+              <option value="standard">Standard · ±25°</option>
+              <option value="wide">Wide · ±35°</option>
+            </select>
+          </div>
+          <p className="field-hint">
+            Generates the whole scene, including what's hidden behind people and past the
+            edges, in one consistent pass. First use downloads ~35 GB and needs ~45 GB of
+            system RAM while loading; uses a full 24 GB GPU.
+          </p>
+        </div>
+      )}
+
       {selectedBackend === "seva_orbit" && (
         <div className="extra-options">
           <div className="field-group">

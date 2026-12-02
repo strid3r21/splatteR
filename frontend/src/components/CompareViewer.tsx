@@ -39,6 +39,8 @@ function describe(scene: SceneRecord): string {
   const bits: string[] = [];
   if (scene.backend === "sharp") {
     bits.push(p.extended_parallax ? `extended parallax (${p.parallax_strength ?? "standard"})` : "plain");
+  } else if (scene.backend === "flashworld") {
+    bits.push(`±${{ subtle: 15, standard: 25, wide: 35 }[p.parallax_strength as string] ?? 25}°`);
   } else if (scene.backend === "seva_orbit") {
     if (p.orbit_rings) bits.push(`${p.orbit_rings} rings × ${p.num_frames} views`);
     if (p.seva_steps) bits.push(`${p.seva_steps} steps`);
