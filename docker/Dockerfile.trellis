@@ -68,8 +68,9 @@ RUN git clone --depth 1 https://github.com/Stability-AI/stable-virtual-camera.gi
 RUN pip install open3d && \
     apt-get update && apt-get install -y --no-install-recommends \
     libegl1 libgles2 libgomp1 libosmesa6 \
-    && rm -rf /var/lib/apt/lists/* && \
-    python -c "import sys, types; M = type('_S', (types.ModuleType,), {'__getattr__': lambda s, n: M(n)}); [sys.modules.setdefault(m, M(m)) for m in ('kaolin','kaolin.ops','kaolin.ops.conversions','nvdiffrast','nvdiffrast.torch','diffoctreerast')]; from trellis.pipelines import TrellisImageTo3DPipeline; print('TRELLIS gaussian pipeline import verified!')"
+    && rm -rf /var/lib/apt/lists/*
+
+RUN python -c "import sys, types; M = type('_S', (types.ModuleType,), {'__getattr__': lambda s, n: (_ for _ in ()).throw(AttributeError(n)) if (n.startswith('__') and n.endswith('__')) else M(n)}); [sys.modules.setdefault(m, M(m)) for m in ('kaolin','kaolin.ops','kaolin.ops.conversions','nvdiffrast','nvdiffrast.torch','diffoctreerast')]; from trellis.pipelines import TrellisImageTo3DPipeline; print('TRELLIS gaussian pipeline import verified!')"
 
 WORKDIR /app
 COPY backend/requirements.txt ./backend/requirements.txt

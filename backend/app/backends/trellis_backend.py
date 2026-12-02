@@ -73,6 +73,8 @@ class TrellisBackend(SplatBackend):
 
         class _StubModule(types.ModuleType):
             def __getattr__(self, name: str) -> Any:
+                if name.startswith("__") and name.endswith("__"):
+                    raise AttributeError(name)
                 return _StubModule(f"{self.__name__}.{name}")
 
             def __call__(self, *args: Any, **kwargs: Any) -> Any:
