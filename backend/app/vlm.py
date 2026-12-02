@@ -324,6 +324,7 @@ def extract_and_clean_overlays(
     image: Image.Image,
     overlays: list[DetectedOverlay],
     force_float: bool = False,
+    mode: str | None = None,
 ) -> tuple[Image.Image, list[dict[str, Any]]]:
     """Remove detected 2D overlays from image via inpainting and return floating pixel specs.
 
@@ -356,7 +357,11 @@ def extract_and_clean_overlays(
             full_inpaint_mask[y1:y2, x1:x2], roi_mask
         )
 
-        action = "float" if force_float else ov.action.lower()
+        # mode: "float"/"remove" override the VLM's per-overlay choice; "auto" keeps it
+        mode_ = (mode or ("float" if force_float else "auto")).lower()
+        action = mode_ if mode_ in ("float", "remove") else ov.action.lower()
+        if action == "keep":
+            continue
         if action == "float":
             ys, xs = np.nonzero(roi_mask > 0)
             if len(xs) > 0:

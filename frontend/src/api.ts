@@ -104,6 +104,8 @@ export interface SceneSettings {
   backdrop?: boolean;
   extendedParallax?: boolean;
   parallaxStrength?: string;
+  parallaxMethod?: string;
+  overlayMode?: string;
 }
 
 function appendSettings(form: FormData, opts: SceneSettings): void {
@@ -125,6 +127,8 @@ function appendSettings(form: FormData, opts: SceneSettings): void {
   if (opts.backdrop !== undefined) form.append("backdrop", String(opts.backdrop));
   if (opts.extendedParallax !== undefined) form.append("extended_parallax", String(opts.extendedParallax));
   if (opts.parallaxStrength) form.append("parallax_strength", opts.parallaxStrength);
+  if (opts.parallaxMethod) form.append("parallax_method", opts.parallaxMethod);
+  if (opts.overlayMode) form.append("overlay_mode", opts.overlayMode);
 }
 
 /** Per-scene diagnostics: the generation log, and a zip with log + debug images. */

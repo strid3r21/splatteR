@@ -206,6 +206,8 @@ def main() -> int:
     ap.add_argument("--prompt", type=str, default="")
     ap.add_argument("--offload-vae", action="store_true")
     ap.add_argument("--split-gpus", action="store_true", help="VAE + 3D decoder on cuda:1")
+    ap.add_argument("--focal-px", type=float, default=0.0,
+                    help="focal length in source-photo pixels (e.g. SHARP's), overrides EXIF")
     args = ap.parse_args()
 
     def progress(msg: str) -> None:
@@ -286,7 +288,7 @@ def main() -> int:
     print(f"LOADED {time.time() - t0:.1f}s", flush=True)
 
     raw = Image.open(args.image)
-    focal = focal_px(raw, *ImageOps.exif_transpose(raw).size)
+    focal = args.focal_px if args.focal_px > 0 else focal_px(raw, *ImageOps.exif_transpose(raw).size)
     img = ImageOps.exif_transpose(raw).convert("RGB")
     w0, h0 = img.size
     # FlashWorld is trained at 480x704; portrait photos use the transposed canvas

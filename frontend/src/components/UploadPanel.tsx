@@ -65,6 +65,8 @@ export interface GenerateOptions {
   backdrop: boolean;
   extendedParallax: boolean;
   parallaxStrength: string;
+  parallaxMethod: string;
+  overlayMode: string;
 }
 
 interface UploadPanelProps {
@@ -112,12 +114,13 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
   const [gpuIndex, setGpuIndex] = useState(-1);
   const [useVlm, setUseVlm] = useState(false);
   const [vlmModel, setVlmModel] = useState("");
-  const [floatOverlays, setFloatOverlays] = useState(true);
   const [vlmCritique, setVlmCritique] = useState(true);
   const [subjectOnly, setSubjectOnly] = useState(true);
   const [backdrop, setBackdrop] = useState(false);
   const [extendedParallax, setExtendedParallax] = useState(false);
   const [parallaxStrength, setParallaxStrength] = useState("standard");
+  const [parallaxMethod, setParallaxMethod] = useState("flashworld");
+  const [overlayMode, setOverlayMode] = useState("remove");
   const [dragOver, setDragOver] = useState(false);
   const [keepExtraViews, setKeepExtraViews] = useState(true);
   const [videoFps, setVideoFps] = useState(24);
@@ -192,12 +195,14 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
     }
     if (typeof p.use_vlm === "boolean") setUseVlm(p.use_vlm);
     if (typeof p.vlm_model === "string" && p.vlm_model) setVlmModel(p.vlm_model);
-    if (typeof p.float_overlays === "boolean") setFloatOverlays(p.float_overlays);
     if (typeof p.vlm_critique === "boolean") setVlmCritique(p.vlm_critique);
     setSubjectOnly(typeof p.subject_only === "boolean" ? p.subject_only : true);
     setBackdrop(typeof p.backdrop === "boolean" ? p.backdrop : false);
     setExtendedParallax(p.extended_parallax === true);
     if (typeof p.parallax_strength === "string") setParallaxStrength(p.parallax_strength);
+    if (p.parallax_method === "flashworld" || p.parallax_method === "anypaint") setParallaxMethod(p.parallax_method);
+    if (typeof p.overlay_mode === "string" && p.overlay_mode) setOverlayMode(p.overlay_mode);
+    else if (typeof p.float_overlays === "boolean") setOverlayMode(p.float_overlays ? "float" : "auto");
     if (backends.some((b) => b.id === retrySource.backend)) {
       onSelectBackend(retrySource.backend);
     }
@@ -282,12 +287,14 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
       gpuIndex,
       useVlm: Boolean(vlm?.configured && useVlm),
       vlmModel: vlmModel.trim(),
-      floatOverlays,
       vlmCritique,
       subjectOnly,
       backdrop: subjectOnly && backdrop,
       extendedParallax: selectedBackend === "sharp" && extendedParallax,
       parallaxStrength,
+      parallaxMethod,
+      overlayMode,
+      floatOverlays: overlayMode === "float",
     };
     if (isRetry && retrySource) {
       await onRetry(retrySource.id, opts);
@@ -590,14 +597,30 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
               checked={extendedParallax}
               onChange={(e) => setExtendedParallax(e.target.checked)}
             />
-            <span>Extended parallax (MOSS AnyPaint)</span>
+            <span>Extended parallax (fill what the photo can't see)</span>
           </label>
           <p className="field-hint">
-            Renders the splat from 4 nearby angles, inpaints what the photo can't see
-            (behind people, past the edges) and adds it, so you can look further around.
-            About a minute on a 3090; first use downloads ~30 GB of models and needs a
-            ~20 GB GPU.
+            Keeps SHARP's sharp splat for everything in the photo and adds generated content
+            only where it has gaps: behind people and objects, and past the frame edges.
           </p>
+          {extendedParallax && (
+            <div className="field-group">
+              <label htmlFor="parallax-method">Fill with</label>
+              <select
+                id="parallax-method"
+                value={parallaxMethod}
+                onChange={(e) => setParallaxMethod(e.target.value)}
+              >
+                <option value="flashworld">FlashWorld · consistent from every angle (recommended)</option>
+                <option value="anypaint">MOSS AnyPaint · 4 separately inpainted views</option>
+              </select>
+              <p className="field-hint">
+                {parallaxMethod === "flashworld"
+                  ? "About 4 minutes on a 3090; uses both GPUs when free. First use downloads ~50 GB."
+                  : "About a minute on a 3090; first use downloads ~30 GB and needs a ~20 GB GPU."}
+              </p>
+            </div>
+          )}
           {extendedParallax && (
             <div className="field-group">
               <label htmlFor="parallax-select">Look-around range</label>
@@ -606,9 +629,9 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
                 value={parallaxStrength}
                 onChange={(e) => setParallaxStrength(e.target.value)}
               >
-                <option value="subtle">Subtle · ±10°</option>
-                <option value="standard">Standard · ±15°</option>
-                <option value="wide">Wide · ±22°</option>
+                <option value="subtle">Subtle · ±{parallaxMethod === "flashworld" ? 15 : 10}°</option>
+                <option value="standard">Standard · ±{parallaxMethod === "flashworld" ? 25 : 15}°</option>
+                <option value="wide">Wide · ±{parallaxMethod === "flashworld" ? 35 : 22}°</option>
               </select>
             </div>
           )}
@@ -821,14 +844,19 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
                 </div>
               )}
 
-              <label className="check-row">
-                <input
-                  type="checkbox"
-                  checked={floatOverlays}
-                  onChange={(e) => setFloatOverlays(e.target.checked)}
-                />
-                <span>Float detected timestamps / 2D overlays in 3D</span>
-              </label>
+              <div className="field-group">
+                <label htmlFor="overlay-mode">Date stamps &amp; text overlays</label>
+                <select
+                  id="overlay-mode"
+                  value={overlayMode}
+                  onChange={(e) => setOverlayMode(e.target.value)}
+                >
+                  <option value="remove">Remove (paint them out)</option>
+                  <option value="float">Float them in front of the scene</option>
+                  <option value="keep">Leave as is</option>
+                  <option value="auto">Let the Vision-LLM decide</option>
+                </select>
+              </div>
 
               {selectedBackend === "seva_orbit" && (
                 <label className="check-row">

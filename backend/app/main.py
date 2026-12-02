@@ -228,7 +228,9 @@ def _run_generation_job_inner(
 
         use_vlm = bool(run_params.get("use_vlm", False))
         vlm_model = str(run_params.get("vlm_model") or "").strip() or None
-        float_overlays = bool(run_params.get("float_overlays", True))
+        overlay_mode = str(run_params.get("overlay_mode") or "").lower() or (
+            "float" if run_params.get("float_overlays", True) else "auto"
+        )
         user_prompt = str(run_params.get("prompt") or "").strip()
 
         vlm_client = VlmClient()
@@ -253,12 +255,17 @@ def _run_generation_job_inner(
                 storage.save(record)
 
                 # Extract & inpaint 2D overlays (e.g. "08 / 03" camera timestamp)
-                if analysis.overlays:
-                    _report_progress(12, "Extracting 2D overlays & cleaning background...")
+                if analysis.overlays and overlay_mode != "keep":
+                    _report_progress(
+                        12,
+                        "Removing date stamps / text overlays..."
+                        if overlay_mode == "remove"
+                        else "Extracting 2D overlays & cleaning background...",
+                    )
                     cleaned_img, floating_layers = extract_and_clean_overlays(
                         src_img,
                         analysis.overlays,
-                        force_float=float_overlays,
+                        mode=overlay_mode,
                     )
                     cleaned_path = storage.scene_dir(scene_id) / "cleaned_input.png"
                     cleaned_img.save(cleaned_path)
@@ -663,6 +670,8 @@ def _settings_params(
     backdrop: bool = False,
     extended_parallax: bool = False,
     parallax_strength: str = "standard",
+    parallax_method: str = "flashworld",
+    overlay_mode: str = "",
 ) -> dict[str, Any]:
     return {
         "seed": seed,
@@ -681,6 +690,10 @@ def _settings_params(
         "backdrop": backdrop,
         "extended_parallax": extended_parallax,
         "parallax_strength": parallax_strength if parallax_strength in PARALLAX_STRENGTHS else "standard",
+        "parallax_method": parallax_method if parallax_method in ("flashworld", "anypaint") else "flashworld",
+        # "remove" | "float" | "keep" | "auto"; empty = legacy float_overlays checkbox
+        "overlay_mode": overlay_mode if overlay_mode in ("remove", "float", "keep", "auto")
+        else ("float" if float_overlays else "auto"),
     }
 
 
@@ -708,6 +721,8 @@ async def generate_scene(
     backdrop: bool = Form(default=False),
     extended_parallax: bool = Form(default=False),
     parallax_strength: str = Form(default="standard"),
+    parallax_method: str = Form(default="flashworld"),
+    overlay_mode: str = Form(default=""),
     user: UserRecord = Depends(get_current_user),
 ) -> SceneRecord:
     chosen_backend_id = _resolve_backend(backend)
@@ -742,7 +757,7 @@ async def generate_scene(
     params = _settings_params(
         seed, prompt, num_frames, orbit_rings, seva_steps, iterations, gpu_index,
         use_vlm, vlm_model, float_overlays, vlm_critique, subject_only, backdrop,
-        extended_parallax, parallax_strength,
+        extended_parallax, parallax_strength, parallax_method, overlay_mode,
     )
     params["extra_views"] = extra_views
     return _queue_scene(
@@ -862,6 +877,8 @@ async def retry_scene(
     backdrop: bool = Form(default=False),
     extended_parallax: bool = Form(default=False),
     parallax_strength: str = Form(default="standard"),
+    parallax_method: str = Form(default="flashworld"),
+    overlay_mode: str = Form(default=""),
     fps: int = Form(default=24),
     start_s: float = Form(default=0.0),
     duration_s: float = Form(default=MAX_DURATION_S),
@@ -913,7 +930,7 @@ async def retry_scene(
     params = _settings_params(
         seed, prompt, num_frames, orbit_rings, seva_steps, iterations, gpu_index,
         use_vlm, vlm_model, float_overlays, vlm_critique, subject_only, backdrop,
-        extended_parallax, parallax_strength,
+        extended_parallax, parallax_strength, parallax_method, overlay_mode,
     )
     params["extra_views"] = extra_views
     params["retry_of"] = scene_id
