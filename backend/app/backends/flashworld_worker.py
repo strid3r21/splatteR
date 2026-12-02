@@ -158,6 +158,44 @@ def _lower_ram_loading(fw_app, torch) -> None:
     torch.load = load
 
 
+VAE_DEVICE_EXPR = 'self.device if not self.offload_vae else "cpu"'
+VAE_DEVICE_INIT = "        self.offload_transformer_during_vae = offload_transformer_during_vae\n"
+
+
+def load_patched_app():
+    """Import FlashWorld's app.py with one change: the VAE + 3D reconstruction decoder
+    can live on their own device (FLASHWORLD_VAE_DEVICE, e.g. a second GPU). Upstream
+    only offers "same GPU" (~24 GB peak: just over a 3090) or "CPU" (very slow)."""
+    import importlib.util
+    import types
+
+    src = (FW_DIR / "app.py").read_text(encoding="utf-8")
+    if src.count(VAE_DEVICE_EXPR) != 10 or src.count(VAE_DEVICE_INIT) != 1:
+        print("WARN FlashWorld app.py changed; split-GPU patch not applied", flush=True)
+        import app
+
+        return app
+    src = src.replace(VAE_DEVICE_EXPR, "self.vae_device").replace(
+        VAE_DEVICE_INIT,
+        VAE_DEVICE_INIT
+        + '        self.vae_device = os.environ.get("FLASHWORLD_VAE_DEVICE") or '
+        + '(device if not offload_vae else "cpu")\n',
+    )
+    module = types.ModuleType("app")
+    module.__file__ = str(FW_DIR / "app.py")
+    sys.modules["app"] = module
+    exec(compile(src, str(FW_DIR / "app.py"), "exec"), module.__dict__)
+    return module
+
+
+def vram_report(torch) -> str:
+    parts = []
+    for i in range(torch.cuda.device_count()):
+        free, total = torch.cuda.mem_get_info(i)
+        parts.append(f"cuda:{i} {free / 2**30:.1f}/{total / 2**30:.1f} GiB free")
+    return ", ".join(parts) or "no CUDA device"
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--image", type=Path, required=True)
@@ -167,6 +205,7 @@ def main() -> int:
     ap.add_argument("--deg", type=float, default=25.0)
     ap.add_argument("--prompt", type=str, default="")
     ap.add_argument("--offload-vae", action="store_true")
+    ap.add_argument("--split-gpus", action="store_true", help="VAE + 3D decoder on cuda:1")
     args = ap.parse_args()
 
     def progress(msg: str) -> None:
@@ -221,8 +260,14 @@ def main() -> int:
         + "..."
     )
     t0 = time.time()
-    import app as fw_app  # noqa: E402  (pinned FlashWorld code)
-    from app import GenerationSystem  # noqa: E402
+    if args.split_gpus:
+        if torch.cuda.device_count() < 2:
+            print("ERROR --split-gpus needs two visible GPUs", flush=True)
+            return 4
+        os.environ["FLASHWORLD_VAE_DEVICE"] = "cuda:1"
+    print(f"VRAM at start: {vram_report(torch)}", flush=True)
+    fw_app = load_patched_app()  # pinned FlashWorld code (+ VAE device patch)
+    GenerationSystem = fw_app.GenerationSystem
 
     _lower_ram_loading(fw_app, torch)
 
@@ -235,8 +280,8 @@ def main() -> int:
             offload_vae=args.offload_vae,
             offload_transformer_during_vae=True,
         )
-    except torch.OutOfMemoryError:
-        print("ERROR CUDA out of memory while loading", flush=True)
+    except torch.OutOfMemoryError as exc:
+        print(f"ERROR CUDA out of memory while loading ({vram_report(torch)}): {str(exc).splitlines()[0]}", flush=True)
         return 3
     print(f"LOADED {time.time() - t0:.1f}s", flush=True)
 
@@ -259,14 +304,14 @@ def main() -> int:
                      dtype=torch.float32)
         for c in c2ws
     ])
-    image = torch.from_numpy(np.asarray(img)).float().permute(2, 0, 1) / 255.0 * 2 - 1
+    image = torch.from_numpy(np.array(img)).float().permute(2, 0, 1) / 255.0 * 2 - 1
 
     progress(f"FlashWorld generating the 3D scene ({out_w}x{out_h}, ±{args.deg:.0f}°)...")
     t1 = time.time()
     try:
         scene_params, _ref_w2c, t_norm = system.generate(cams, N_FRAMES, image, args.prompt, mid, out_h, out_w)
-    except torch.OutOfMemoryError:
-        print("ERROR CUDA out of memory while generating", flush=True)
+    except torch.OutOfMemoryError as exc:
+        print(f"ERROR CUDA out of memory while generating ({vram_report(torch)}): {str(exc).splitlines()[0]}", flush=True)
         return 3
     print(f"GENERATED {time.time() - t1:.1f}s", flush=True)
 

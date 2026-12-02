@@ -51,6 +51,24 @@ def _environment_summary() -> list[str]:
                 lines.append(f"cuda:{i} {p.name} {p.total_memory / 2**30:.1f} GiB")
     except Exception as exc:  # torch missing or CUDA init failure: still useful to know
         lines.append(f"torch unavailable: {exc}")
+    try:  # what else is on the GPUs right now (other containers, llama-swap, ...)
+        from .sysstats import _gpu_stats_nvml, _gpu_stats_smi, _nvml
+
+        nv = _nvml()
+        for g in _gpu_stats_nvml(nv) if nv else _gpu_stats_smi():
+            lines.append(
+                f"gpu{g['index']} in use: {g['mem_used_mb'] / 1024:.1f}/{g['mem_total_mb'] / 1024:.1f} GiB, "
+                f"load {g['util_pct']:.0f}%"
+            )
+    except Exception as exc:
+        lines.append(f"gpu usage unavailable: {exc}")
+    try:
+        import psutil
+
+        vm = psutil.virtual_memory()
+        lines.append(f"ram: {vm.available / 2**30:.1f} GiB available of {vm.total / 2**30:.1f} GiB")
+    except Exception:
+        pass
     return lines
 
 

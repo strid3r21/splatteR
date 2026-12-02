@@ -22,6 +22,15 @@ RANGE_DEG = {"subtle": 15.0, "standard": 25.0, "wide": 35.0}
 OOM_EXIT = 3
 
 
+def _cuda_device_count() -> int:
+    try:
+        import torch
+
+        return torch.cuda.device_count()
+    except Exception:
+        return 0
+
+
 class FlashWorldBackend(SplatBackend):
     id = "flashworld"
     name = "FlashWorld 3D Scene"
@@ -58,7 +67,6 @@ class FlashWorldBackend(SplatBackend):
 
         env = os.environ.copy()
         env.pop("PYTHONPATH", None)
-        env["CUDA_VISIBLE_DEVICES"] = str(gpu_index)
         env.setdefault("HF_HOME", str(settings.CACHE_DIR / "huggingface"))
         env["TORCH_EXTENSIONS_DIR"] = str(settings.CACHE_DIR / "torch_extensions_flashworld")
         env["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
@@ -80,26 +88,37 @@ class FlashWorldBackend(SplatBackend):
                 else:
                     check_cancelled(cancel)
 
-            for offload_vae in (False, True):
+            # Peak VRAM is ~24 GB on one GPU (just over a 3090). With two GPUs the VAE and
+            # 3D decoder go on the second one; otherwise fall back to the slow CPU decoder.
+            n_gpus = _cuda_device_count()
+            other = next((i for i in range(n_gpus) if i != gpu_index), None)
+            attempts: list[tuple[str, list[str], str]] = []
+            if other is not None:
+                attempts.append(("split", ["--split-gpus"], f"{gpu_index},{other}"))
+            attempts.append(("single", [], str(gpu_index)))
+            attempts.append(("cpu-decoder", ["--offload-vae"], str(gpu_index)))
+
+            for n, (mode, flags, visible) in enumerate(attempts):
+                env["CUDA_VISIBLE_DEVICES"] = visible
                 cmd = [
                     str(FLASHWORLD_PYTHON), str(WORKER),
                     "--image", str(image_path), "--out-ply", str(output_ply_path),
                     "--meta", str(meta_path), "--progress", str(prog_path),
-                    "--deg", f"{deg:.1f}", "--prompt", prompt,
+                    "--deg", f"{deg:.1f}", "--prompt", prompt, *flags,
                 ]
-                if offload_vae:
-                    cmd.append("--offload-vae")
+                logger.info("FlashWorld attempt '%s' on GPU(s) %s", mode, visible)
                 proc = run_cancellable(cmd, cancel, on_poll=poll, cwd=str(FLASHWORLD_DIR), env=env)
                 if proc.returncode == 0:
                     break
-                if proc.returncode == OOM_EXIT and not offload_vae:
-                    logger.warning(
-                        "FlashWorld ran out of GPU memory; retrying with VAE offload (much slower)"
-                    )
-                    if callable(progress_cb):
-                        progress_cb(25, "Out of GPU memory: retrying FlashWorld in low-VRAM mode (slow)...")
-                    continue
                 errors = [l[6:] for l in (proc.stdout or "").splitlines() if l.startswith("ERROR ")]
+                if proc.returncode == OOM_EXIT and n + 1 < len(attempts):
+                    nxt = attempts[n + 1][0]
+                    logger.warning("FlashWorld '%s' ran out of GPU memory (%s); trying '%s'",
+                                   mode, errors[-1] if errors else "?", nxt)
+                    if callable(progress_cb):
+                        progress_cb(25, "Out of GPU memory: retrying FlashWorld "
+                                        + ("on one GPU..." if nxt == "single" else "with the slow CPU decoder..."))
+                    continue
                 tail = errors[-1] if errors else (proc.stderr or proc.stdout or "").strip()[-2000:]
                 raise RuntimeError(f"FlashWorld failed (exit {proc.returncode}): {tail}")
 

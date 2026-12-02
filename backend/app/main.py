@@ -182,6 +182,7 @@ def _run_generation_job(scene_id: str, backend_id: str, image_path: Path) -> Non
         with capture_job_log(storage.scene_dir(scene_id), header):
             _run_generation_job_inner(scene_id, backend_id, image_path, cancel_event)
     finally:
+        _free_gpu_memory()  # hand cached VRAM back before the next job's worker starts
         _cancel_events.pop(scene_id, None)
 
 
