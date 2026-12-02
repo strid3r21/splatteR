@@ -26,7 +26,14 @@ interface GpuStat {
 interface Stats {
   gpus: GpuStat[];
   cpu: { pct: number; cores: number; load_avg: number[] | null };
-  ram: { used_gb: number; total_gb: number; available_gb: number; swap_used_gb: number; swap_total_gb: number };
+  ram: {
+    used_gb: number;
+    total_gb: number;
+    available_gb: number;
+    zfs_arc_gb?: number;
+    swap_used_gb: number;
+    swap_total_gb: number;
+  };
   container_mem: { used_gb: number; limit_gb: number | null } | null;
   disks: { label: string; path: string; free_gb: number; total_gb: number }[];
 }
@@ -166,7 +173,10 @@ export const SystemMonitor: React.FC<{ onClose: () => void }> = ({ onClose }) =>
               label="RAM"
               pct={ramPct}
               text={`${gb(stats.ram.used_gb)}/${gb(stats.ram.total_gb)} GB`}
-              title={`${gb(stats.ram.available_gb)} GB available on the host`}
+              title={
+                `${gb(stats.ram.available_gb)} GB available on the host` +
+                (stats.ram.zfs_arc_gb ? ` (incl. ${gb(stats.ram.zfs_arc_gb)} GB of reclaimable ZFS cache)` : "")
+              }
             />
             {cm && cm.limit_gb != null && (
               <Bar

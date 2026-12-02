@@ -37,6 +37,43 @@ export const App: React.FC = () => {
   const [authChecked, setAuthChecked] = useState(false);
   const [user, setUser] = useState<UserInfo | null>(null);
   const [showUsersModal, setShowUsersModal] = useState(false);
+  // Draggable sidebar width (remembered per browser)
+  const SIDEBAR_DEFAULT = 360;
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
+    const saved = Number(localStorage.getItem("splatter.sidebarWidth"));
+    return Number.isFinite(saved) && saved >= 280 ? saved : SIDEBAR_DEFAULT;
+  });
+  const startSidebarResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const handle = e.currentTarget;
+    handle.setPointerCapture(e.pointerId);
+    const startX = e.clientX;
+    const startW = sidebarWidth;
+    let raf = 0;
+    let width = startW;
+    const onMove = (ev: PointerEvent) => {
+      width = Math.round(Math.max(280, Math.min(window.innerWidth * 0.7, startW + ev.clientX - startX)));
+      setSidebarWidth(width);
+      cancelAnimationFrame(raf);
+      // the 3D viewers only re-measure on window resize
+      raf = requestAnimationFrame(() => window.dispatchEvent(new Event("resize")));
+    };
+    const onUp = () => {
+      handle.removeEventListener("pointermove", onMove);
+      handle.removeEventListener("pointerup", onUp);
+      handle.removeEventListener("pointercancel", onUp);
+      localStorage.setItem("splatter.sidebarWidth", String(width));
+      window.dispatchEvent(new Event("resize"));
+    };
+    handle.addEventListener("pointermove", onMove);
+    handle.addEventListener("pointerup", onUp);
+    handle.addEventListener("pointercancel", onUp);
+  };
+  const resetSidebarWidth = () => {
+    setSidebarWidth(SIDEBAR_DEFAULT);
+    localStorage.setItem("splatter.sidebarWidth", String(SIDEBAR_DEFAULT));
+    requestAnimationFrame(() => window.dispatchEvent(new Event("resize")));
+  };
   const [showMonitor, setShowMonitor] = useState(() => localStorage.getItem("splatter.monitor") === "1");
   const toggleMonitor = (on: boolean) => {
     setShowMonitor(on);
@@ -340,7 +377,7 @@ export const App: React.FC = () => {
 
       <div className="workspace">
         {sidebarOpen && (
-          <aside className="sidebar">
+          <aside className="sidebar" style={{ width: sidebarWidth }}>
             <UploadPanel
               backends={system?.backends ?? []}
               gpus={system?.gpus ?? []}
@@ -367,6 +404,16 @@ export const App: React.FC = () => {
               onToggleCompare={toggleCompare}
             />
           </aside>
+        )}
+        {sidebarOpen && (
+          <div
+            className="sidebar-resizer"
+            role="separator"
+            aria-orientation="vertical"
+            title="Drag to resize · double-click to reset"
+            onPointerDown={startSidebarResize}
+            onDoubleClick={resetSidebarWidth}
+          />
         )}
 
         <main className="viewport-area">

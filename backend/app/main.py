@@ -165,6 +165,12 @@ def _free_gpu_memory() -> None:
             torch.cuda.empty_cache()
     except Exception:
         pass
+    try:  # glibc keeps freed heap (merges of millions of splats) unless asked to return it
+        import ctypes
+
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except Exception:
+        pass
 
 
 def _run_generation_job(scene_id: str, backend_id: str, image_path: Path) -> None:

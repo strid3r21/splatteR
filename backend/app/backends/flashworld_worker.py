@@ -114,6 +114,18 @@ def available_ram_gb() -> float | None:
                 avail = int(line.split()[1]) / 2**20
     except OSError:
         pass
+    # ZFS's ARC (Unraid ZFS pools) is reported as used but is freed on demand; after
+    # reading ~40 GB of model files it can hide most of the free RAM.
+    try:
+        arc = {}
+        for line in Path("/proc/spl/kstat/zfs/arcstats").read_text().splitlines()[2:]:
+            parts = line.split()
+            if len(parts) == 3:
+                arc[parts[0]] = int(parts[2])
+        if avail is not None:
+            avail += max(0, arc.get("size", 0) - arc.get("c_min", 0)) / 2**30
+    except (OSError, ValueError):
+        pass
     try:
         limit = Path("/sys/fs/cgroup/memory.max").read_text().strip()
         used = int(Path("/sys/fs/cgroup/memory.current").read_text().strip())

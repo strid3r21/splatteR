@@ -37,7 +37,8 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 MOSS_PYTHON = Path(os.getenv("SPLATTER_MOSS_PYTHON", "/opt/moss-venv/bin/python"))
 ANYPAINT_DIR = Path(os.getenv("SPLATTER_ANYPAINT_DIR", "/opt/moss-anypaint"))
 RENDER_LONG_SIDE = 1024  # AnyPaint canvas (multiples of 16)
-EDGE_LOG_DEPTH_JUMP = 0.04  # neighbouring depth ratio ~4%: a depth edge
+EDGE_LOG_DEPTH_JUMP = 0.04
+NEEDLE_RATIO = 4.0  # fill splats longer than 4x their width are depth-edge streaks  # neighbouring depth ratio ~4%: a depth edge
 DEFAULT_PROMPT = (
     "a natural photograph, seamless continuation of the same scene, consistent lighting, "
     "perspective and detail"
@@ -342,14 +343,19 @@ def _flashworld_fill(
     d_f, in_frame = _sample(d0.astype(np.float32), u, v)
     a_f, _ = _sample(a0.astype(np.float32), u, v)
     covers |= in_frame & (z > 1e-3) & (a_f > 0.5) & (z < 0.97 * d_f)
-    keep = fills & ~covers & (fw.means[:, 2] > 0.05 * pivot) & (fw.opacity > 0.01)
+    # FlashWorld's pixel-aligned splats stretch into needles at its own depth edges
+    # (the dark streaks along arms/legs); fill content never needs those.
+    s_sorted = np.sort(fw.scales, axis=-1)
+    needle = s_sorted[:, 2] > NEEDLE_RATIO * np.maximum(s_sorted[:, 1], 1e-9)
+    keep = fills & ~covers & ~needle & (fw.means[:, 2] > 0.05 * pivot) & (fw.opacity > 0.01)
     new = fw.subset(keep)
     sheet = rubber_sheet_splats(main, side)
     base = main.subset(~sheet)
     logger.info(
-        "FlashWorld fill: %d of %d splats added (%d fill gaps but would cover SHARP); "
-        "removed %d rubber-sheet splats",
-        len(new.means), len(fw.means), int((fills & covers).sum()), int(sheet.sum()),
+        "FlashWorld fill: %d of %d splats added (%d fill gaps but would cover SHARP, "
+        "%d needles dropped); removed %d rubber-sheet splats",
+        len(new.means), len(fw.means), int((fills & covers).sum()),
+        int((fills & ~covers & needle).sum()), int(sheet.sum()),
     )
     merged = Splats.concat([base, new])
 

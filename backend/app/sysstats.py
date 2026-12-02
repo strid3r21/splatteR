@@ -95,6 +95,19 @@ def _gpu_stats_smi() -> list[dict[str, Any]]:
     return out
 
 
+def zfs_arc_reclaimable_gb() -> float:
+    """ZFS ARC above its minimum: Linux reports it as used, but ZFS frees it on demand."""
+    try:
+        stats = {}
+        for line in Path("/proc/spl/kstat/zfs/arcstats").read_text().splitlines()[2:]:
+            parts = line.split()
+            if len(parts) == 3:
+                stats[parts[0]] = int(parts[2])
+        return max(0, stats.get("size", 0) - stats.get("c_min", 0)) / 2**30
+    except (OSError, ValueError):
+        return 0.0
+
+
 def _cgroup_memory() -> dict[str, float] | None:
     """The container's own memory use and limit (cgroup v2), when a limit is set."""
     try:
@@ -126,6 +139,7 @@ def collect(cache_dir: Path, data_dir: Path) -> dict[str, Any]:
         gpus = _gpu_stats_smi()
     vm = psutil.virtual_memory()
     swap = psutil.swap_memory()
+    arc = zfs_arc_reclaimable_gb()
     try:
         load = list(os.getloadavg())
     except OSError:
@@ -139,9 +153,10 @@ def collect(cache_dir: Path, data_dir: Path) -> dict[str, Any]:
             "load_avg": load,
         },
         "ram": {
-            "used_gb": (vm.total - vm.available) / 2**30,
+            "used_gb": max(0.0, (vm.total - vm.available) / 2**30 - arc),
             "total_gb": vm.total / 2**30,
-            "available_gb": vm.available / 2**30,
+            "available_gb": vm.available / 2**30 + arc,
+            "zfs_arc_gb": arc,
             "swap_used_gb": swap.used / 2**30,
             "swap_total_gb": swap.total / 2**30,
         },
