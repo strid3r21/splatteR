@@ -123,11 +123,66 @@ def _write_gaussians_ply(
         fh.write(verts.tobytes())
 
 
+def _linear_to_srgb(x: np.ndarray) -> np.ndarray:
+    x = np.clip(x, 0.0, 1.0)
+    return np.where(x <= 0.0031308, 12.92 * x, 1.055 * np.power(x, 1.0 / 2.4) - 0.055)
+
+
+def _project(pts: np.ndarray, c2w: np.ndarray, k: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """World points -> pixel (u, v) and camera depth z for an OpenCV c2w / K."""
+    w2c = np.linalg.inv(c2w)
+    cam = pts @ w2c[:3, :3].T + w2c[:3, 3]
+    z = cam[:, 2]
+    zs = np.where(np.abs(z) < 1e-6, 1e-6, z)
+    u = k[0, 0] * cam[:, 0] / zs + k[0, 2]
+    v = k[1, 1] * cam[:, 1] / zs + k[1, 2]
+    return u, v, z
+
+
+def hull_outside_fraction(
+    pts: np.ndarray,
+    c2ws: np.ndarray,
+    ks: np.ndarray,
+    masks: list[np.ndarray],
+    views: list[int] | None = None,
+    thresh: float = 0.3,
+) -> np.ndarray:
+    """Per point: fraction of views in which it does NOT land on the subject's silhouette.
+
+    A point inside the subject projects inside every view's silhouette (a visual hull).
+    The subject is framed fully in every view, so landing outside the frame (or behind
+    the camera) counts as off-silhouette too. Generated views' masks are slightly
+    inconsistent, so callers threshold this fraction instead of requiring unanimity.
+    """
+    view_ids = list(views) if views is not None else list(range(len(masks)))
+    outside = np.zeros(len(pts), dtype=np.float32)
+    for i in view_ids:
+        m = masks[i]
+        h, w = m.shape
+        u, v, z = _project(pts, c2ws[i], ks[i])
+        ui = np.round(u).astype(np.int64)
+        vi = np.round(v).astype(np.int64)
+        inside = (z > 1e-4) & (ui >= 0) & (ui < w) & (vi >= 0) & (vi < h)
+        on = np.zeros(len(pts), dtype=bool)
+        on[inside] = m[vi[inside], ui[inside]] >= thresh
+        outside += ~on
+    return outside / max(1, len(view_ids))
+
+
+def _dilate_mask(m: np.ndarray, px: int) -> np.ndarray:
+    if px <= 0:
+        return m
+    t = torch.from_numpy(m)[None, None]
+    return F.max_pool2d(t, 2 * px + 1, stride=1, padding=px)[0, 0].numpy()
+
+
 def _load_sharp_init_cloud(
     sharp_ply_path: Path,
     cam0_c2w: np.ndarray,
     orbit_radius: float,
     max_points: int = 45_000,
+    cam0_k: np.ndarray | None = None,
+    mask0: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray] | None:
     """Load Apple SHARP's metric 3D point cloud and align it into SEVA camera-0 world space."""
     try:
@@ -145,18 +200,31 @@ def _load_sharp_init_cloud(
             [v["x"][keep].astype(np.float32), v["y"][keep].astype(np.float32), z[keep]],
             axis=-1,
         )
+        # SHARP stores linear-light colours; training images are sRGB
         rgb = np.clip(
-            np.stack(
+            _linear_to_srgb(np.stack(
                 [
                     v["f_dc_0"][keep].astype(np.float32) * SH_C0 + 0.5,
                     v["f_dc_1"][keep].astype(np.float32) * SH_C0 + 0.5,
                     v["f_dc_2"][keep].astype(np.float32) * SH_C0 + 0.5,
                 ],
                 axis=-1,
-            ),
+            )),
             0.02,
             0.98,
         )
+
+        if mask0 is not None and cam0_k is not None:
+            # Subject-only: SHARP also reconstructs the flat backdrop; keep the subject
+            u = cam0_k[0, 0] * pts[:, 0] / pts[:, 2] + cam0_k[0, 2]
+            v = cam0_k[1, 1] * pts[:, 1] / pts[:, 2] + cam0_k[1, 2]
+            h, w = mask0.shape
+            ui = np.clip(np.round(u).astype(np.int64), 0, w - 1)
+            vi = np.clip(np.round(v).astype(np.int64), 0, h - 1)
+            on_subject = (u >= 0) & (u < w) & (v >= 0) & (v < h) & (mask0[vi, ui] > 0.5)
+            if int(on_subject.sum()) < 500:
+                return None
+            pts, rgb = pts[on_subject], rgb[on_subject]
 
         # Subsample evenly to keep optimization fast and well-balanced
         if len(pts) > max_points:
@@ -166,7 +234,7 @@ def _load_sharp_init_cloud(
 
         # Scale SHARP's foreground median depth to match SEVA's orbit radius (so the
         # hero subjects land right near the world origin (0, 0, 0) in SEVA's frame!)
-        med_z = float(np.percentile(pts[:, 2], 35))
+        med_z = float(np.percentile(pts[:, 2], 50 if mask0 is not None else 35))
         if med_z > 1e-3:
             pts = pts * (orbit_radius / med_z)
 
@@ -194,8 +262,15 @@ def train_gsplat_from_orbit(
     frame_weights: list[float] | None = None,
     init_sharp_ply: Path | None = None,
     anchor_views: list[int] | None = None,
+    alpha_masks: list[np.ndarray] | None = None,
+    bg_rgb: tuple[float, float, float] = (0.5, 0.5, 0.5),
 ) -> float:
     """Optimize a unified 3D Gaussian Splat .ply from posed orbit frames via gsplat.
+
+    With `alpha_masks` (one subject matte per frame, values in [0, 1]) it trains a
+    subject-only splat: frames are composited onto `bg_rgb`, the rendered alpha is
+    supervised by the mattes, init points come from the masks' visual hull and nothing
+    outside the subject survives export.
 
     Designed specifically for sparse-view (21-32 frame) diffusion orbits like SEVA:
     - Initializes from Apple SHARP's 3D point cloud aligned to camera 0 (when provided)
@@ -234,6 +309,26 @@ def train_gsplat_from_orbit(
         arr = np.asarray(im, dtype=np.float32) / 255.0
         gt_images.append(torch.from_numpy(arr).to(device))
 
+    subject_mode = alpha_masks is not None and len(alpha_masks) == n_views
+    masks_np: list[np.ndarray] = []
+    mask_t: list[torch.Tensor] = []
+    bg_t = torch.tensor(bg_rgb, dtype=torch.float32, device=device)
+    if subject_mode:
+        for i, m in enumerate(alpha_masks or []):
+            m = np.asarray(m, dtype=np.float32)
+            if m.shape != (img_h, img_w):
+                m = np.asarray(
+                    Image.fromarray((np.clip(m, 0, 1) * 255).astype(np.uint8)).resize(
+                        (img_w, img_h), Image.Resampling.BILINEAR
+                    ),
+                    dtype=np.float32,
+                ) / 255.0
+            masks_np.append(m)
+            mt = torch.from_numpy(m).to(device)[..., None]
+            mask_t.append(mt)
+            # Exact flat background outside the subject, so it trains to transparency
+            gt_images[i] = gt_images[i] * mt + bg_t * (1.0 - mt)
+
     c2w_t = torch.from_numpy(c2w_list.astype(np.float32)).to(device)
     cam_positions = c2w_t[:, :3, 3]  # (N, 3)
     viewmats = torch.linalg.inv(c2w_t)
@@ -253,6 +348,8 @@ def train_gsplat_from_orbit(
     def _in_keepout(means: torch.Tensor) -> torch.Tensor:
         d = torch.linalg.norm(means, dim=-1)
         near_cam = torch.cdist(means, cam_positions).min(dim=-1).values < min_cam_clearance
+        if subject_mode:  # no background at all: everything past the subject is out
+            return (d > band_lo) | near_cam
         return ((d > band_lo) & (d < band_hi)) | near_cam
 
     # Tight scale bounds make spiky needles and giant blobs mathematically impossible
@@ -261,12 +358,50 @@ def train_gsplat_from_orbit(
 
     rng = np.random.default_rng(42)
     sharp_init = (
-        _load_sharp_init_cloud(init_sharp_ply, c2w_list[0], orbit_radius, max_points=42_000)
+        _load_sharp_init_cloud(
+            init_sharp_ply,
+            c2w_list[0],
+            orbit_radius,
+            max_points=42_000,
+            cam0_k=ks_list[0] if subject_mode else None,
+            mask0=masks_np[0] if subject_mode else None,
+        )
         if init_sharp_ply is not None and init_sharp_ply.exists()
         else None
     )
 
-    if sharp_init is not None:
+    hull_pts: np.ndarray | None = None
+    if subject_mode:
+        # Visual hull: points inside (nearly) every view's silhouette
+        cand = rng.uniform(-band_lo, band_lo, size=(300_000, 3)).astype(np.float32)
+        cand = cand[np.linalg.norm(cand, axis=-1) < band_lo]
+        cand = cand[hull_outside_fraction(cand, c2w_list, ks_list, masks_np) <= 0.1]
+        if len(cand) >= 2_000:
+            hull_pts = cand[rng.permutation(len(cand))[:30_000]]
+            logger.info("Subject visual hull init: %d points", len(hull_pts))
+        else:
+            logger.warning(
+                "Subject visual hull is nearly empty (%d points): masks or poses disagree; "
+                "falling back to a generic init",
+                len(cand),
+            )
+        if sharp_init is not None:
+            sp, sc = sharp_init
+            ok = hull_outside_fraction(sp, c2w_list, ks_list, masks_np) <= 0.25
+            sharp_init = (sp[ok], sc[ok]) if int(ok.sum()) >= 500 else None
+
+    if subject_mode and hull_pts is not None:
+        parts = [hull_pts]
+        rgbs = [np.full((len(hull_pts), 3), 0.5, dtype=np.float32)]
+        opas = [np.full((len(hull_pts),), -1.4, dtype=np.float32)]
+        if sharp_init is not None:
+            parts.insert(0, sharp_init[0])
+            rgbs.insert(0, sharp_init[1])
+            opas.insert(0, np.full((len(sharp_init[0]),), 0.2, dtype=np.float32))
+        init_pts = np.concatenate(parts, axis=0)
+        init_rgb = np.concatenate(rgbs, axis=0)
+        init_opa = np.concatenate(opas, axis=0)
+    elif sharp_init is not None:
         sharp_pts, sharp_rgb = sharp_init
         # Add fill points behind/around subjects + outer background shell for 360° coverage
         n_fill = 18_000
@@ -375,13 +510,15 @@ def train_gsplat_from_orbit(
     sample_rng = np.random.default_rng(123)
 
     logger.info(
-        "Training unified gsplat 3DGS (%d views, %d active, %dx%d, init=%d pts, sharp_init=%s, %d iters)...",
+        "Training unified gsplat 3DGS (%d views, %d active, %dx%d, init=%d pts, sharp_init=%s, "
+        "subject_only=%s, %d iters)...",
         n_views,
         int((w_arr > 0).sum()),
         img_w,
         img_h,
         n_init,
         sharp_init is not None,
+        subject_mode,
         iterations,
     )
 
@@ -413,6 +550,7 @@ def train_gsplat_from_orbit(
             width=img_w,
             height=img_h,
             packed=False,
+            backgrounds=bg_t[None] if subject_mode else None,
         )
         strategy.step_pre_backward(params, optimizers, strategy_state, step, info)
 
@@ -432,6 +570,9 @@ def train_gsplat_from_orbit(
 
         frame_w = float(w_arr[v_idx]) if w_arr[v_idx] > 0 else 1.0
         loss = frame_w * (0.7 * l1 + 0.3 * ssim) + aniso_loss + scale_reg + opa_reg
+        if subject_mode:
+            # Silhouette supervision carves away everything that isn't the subject
+            loss = loss + frame_w * 0.4 * F.l1_loss(render_alphas[0], mask_t[v_idx])
         loss.backward()
 
         for opt in optimizers.values():
@@ -485,8 +626,21 @@ def train_gsplat_from_orbit(
         # aspect > 8 — deleted the faint layered and elongated edge splats the image
         # depends on, producing black outlines, blown-out colour and see-through holes
         # that the pre-cleanup PSNR never showed.)
-        dists_to_cams = torch.cdist(params["means"], cam_positions).min(dim=-1).values
         keep = (opacities_sig > 0.005) & ~_in_keepout(params["means"])
+        if subject_mode:
+            # Drop splats outside the silhouette: strictly per the real photos' mattes
+            # (dilated for soft edges), by majority vote for the generated views.
+            pts_np = params["means"].detach().cpu().numpy()
+            dil = [_dilate_mask(m, 3) for m in masks_np]
+            out_anchor = hull_outside_fraction(pts_np, c2w_list, ks_list, dil, views=anchors) > 0.0
+            out_all = hull_outside_fraction(pts_np, c2w_list, ks_list, dil) > 0.25
+            outside = torch.from_numpy(out_anchor | out_all).to(device)
+            logger.info(
+                "Subject silhouette cleanup removed %d of %d splats",
+                int((keep & outside).sum().item()),
+                int(keep.sum().item()),
+            )
+            keep = keep & ~outside
 
         def _render(mask: torch.Tensor, v: int) -> torch.Tensor:
             out, _, _ = rasterization(
@@ -500,6 +654,7 @@ def train_gsplat_from_orbit(
                 width=img_w,
                 height=img_h,
                 packed=False,
+                backgrounds=bg_t[None] if subject_mode else None,
             )
             return out[0].clamp(0.0, 1.0)
 

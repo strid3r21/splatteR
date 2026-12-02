@@ -77,7 +77,7 @@ COPY backend/ ./backend/
 COPY --from=frontend-builder /frontend/dist ./frontend_dist/
 
 # Build-time sanity check of the SEVA pipeline's Python deps
-RUN python -c "import torch, gsplat, seva, vggt; assert torch.__version__.startswith('2.8.0'), torch.__version__; from backend.app.backends import BACKENDS; print('torch', torch.__version__, 'backends', sorted(BACKENDS))"
+RUN python -c "import torch, gsplat, seva, vggt, timm, cv2, plyfile; assert torch.__version__.startswith('2.8.0'), torch.__version__; from backend.app.backends import BACKENDS; print('torch', torch.__version__, 'backends', sorted(BACKENDS))"
 
 RUN mkdir -p /data /cache
 

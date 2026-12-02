@@ -11,6 +11,7 @@ import os
 import shutil
 import tempfile
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -19,10 +20,22 @@ from PIL import Image
 
 from ..config import settings
 from ..models import CameraPreset
-from .base import SplatBackend, check_cancelled, run_cancellable
+from .base import JobCancelled, SplatBackend, check_cancelled, run_cancellable
 from .gsplat_trainer import train_gsplat_from_orbit
 from .orbit_planner import default_intrinsics, plan_orbit_rings
 from .pose_estimator import register_views, vggt_available
+from .backdrop import append_backdrop
+from .subject_matting import (
+    SUBJECT_BG,
+    SubjectCrop,
+    SubjectMatter,
+    clean_matte,
+    composite_on_bg,
+    crop_square,
+    matte_coverage,
+    save_matte,
+    subject_crop_box,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +43,18 @@ SEVA_REPO_DIR = Path(os.getenv("SEVA_REPO_DIR", "/opt/stable-virtual-camera"))
 SEVA_RES = 576  # SEVA demo.py default H = W = 576 (center-crop "cover" transform)
 SEVA_T = 21  # SEVA's default context window (frames per forward pass)
 OPENCV_TO_OPENGL = np.diag([1.0, -1.0, -1.0, 1.0]).astype(np.float32)
+
+
+@dataclass
+class PreparedInputs:
+    paths: list[Path]
+    c2ws: np.ndarray
+    ks: np.ndarray
+    subject_depth: float
+    n_extra: int  # extra photos requested (some may be dropped)
+    subject_only: bool = False
+    main_alpha: np.ndarray | None = None  # full-resolution matte of the main photo
+    main_box: SubjectCrop | None = None  # main photo's square crop, in source pixels
 
 
 def _save_seva_frames(
@@ -98,6 +123,49 @@ def _seva_frame_intrinsics(
     return np.array([[fx, 0.0, cx], [0.0, fy, cy], [0.0, 0.0, 1.0]], dtype=np.float32)
 
 
+def _as_bool(v: Any) -> bool:
+    if isinstance(v, str):
+        return v.strip().lower() in {"1", "true", "yes", "on"}
+    return bool(v)
+
+
+def _load_matter(gpu_index: int) -> SubjectMatter | None:
+    try:
+        t0 = time.perf_counter()
+        matter = SubjectMatter(gpu_index)
+        logger.info("Subject matting model loaded in %.1fs", time.perf_counter() - t0)
+        return matter
+    except Exception as exc:
+        logger.warning("Subject cut-out unavailable (%s); using the full scene", exc)
+        return None
+
+
+def _matte_frames(
+    frame_paths: list[Path], gpu_index: int, out_dir: Path, cancel_event: Any
+) -> list[np.ndarray] | None:
+    """BiRefNet mattes for every orbit frame (saved as PNGs for diagnosis)."""
+    matter = _load_matter(gpu_index)
+    if matter is None:
+        return None
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        masks: list[np.ndarray] = []
+        covers: list[float] = []
+        for i, p in enumerate(frame_paths):
+            check_cancelled(cancel_event)
+            m = clean_matte(matter(Image.open(p)))
+            masks.append(m)
+            covers.append(matte_coverage(m))
+            save_matte(m, out_dir / f"{i:03d}.png")
+        logger.info(
+            "Orbit frame mattes: subject coverage min %.1f%% / median %.1f%% / max %.1f%%",
+            100 * min(covers), 100 * float(np.median(covers)), 100 * max(covers),
+        )
+        return masks
+    finally:
+        matter.close()
+
+
 class SevaOrbitBackend(SplatBackend):
     """Outside-in 360° orbit via Stability AI SEVA + unified gsplat 3DGS training."""
 
@@ -135,53 +203,101 @@ class SevaOrbitBackend(SplatBackend):
         work_dir: Path,
         gpu_index: int,
         progress_cb: Any,
-    ) -> tuple[list[Path], np.ndarray, np.ndarray, float, int]:
+        matter: Any = None,
+    ) -> PreparedInputs:
         """Square-crop all input photos and give each a camera pose.
 
-        Returns (input_paths, input_c2ws, input_ks, subject_depth, n_extra_requested).
-        The main photo is always index 0 with the identity pose.
+        With `matter` (subject-only mode) every photo is cut out, composited onto a flat
+        background and cropped square around the subject, so SEVA orbits the subject
+        itself rather than the centre of the photo. The main photo is always index 0
+        with the identity pose.
         """
         staged_dir = work_dir / "staged"
         staged_dir.mkdir(parents=True, exist_ok=True)
-        staged: list[Path] = []
+        seva_in: list[Path] = []  # what SEVA sees
+        reg_in: list[Path] = []  # what VGGT registers (keeps real backgrounds to match on)
+        mattes: list[np.ndarray] = []
+        main_alpha: np.ndarray | None = None
+        main_box: SubjectCrop | None = None
         for i, src_path in enumerate([image_path, *extra_views]):
             try:
+                im = Image.open(src_path).convert("RGB")
+                if matter is None:
+                    out = staged_dir / f"view_{i:02d}.png"
+                    _square_crop(im).save(out)
+                    seva_in.append(out)
+                    reg_in.append(out)
+                    continue
+                alpha = clean_matte(matter(im))
+                cover = matte_coverage(alpha)
+                box = subject_crop_box(alpha)
+                if box is None or cover < 0.01 or cover > 0.95:
+                    if i == 0:
+                        logger.warning(
+                            "Subject cut-out found no clear subject (coverage %.1f%%); "
+                            "using the full scene instead",
+                            100 * cover,
+                        )
+                        return self._prepare_inputs(
+                            image_path, extra_views, work_dir, gpu_index, progress_cb, None
+                        )
+                    logger.warning("Skipping extra photo %s: no clear subject", src_path.name)
+                    continue
+                if i == 0:
+                    main_alpha, main_box = alpha, box
+                    logger.info(
+                        "Subject cut-out: subject covers %.1f%% of the photo; crop %.0fpx square at (%.0f, %.0f)",
+                        100 * cover, box.side, box.x0, box.y0,
+                    )
                 out = staged_dir / f"view_{i:02d}.png"
-                _square_crop(Image.open(src_path)).save(out)
-                staged.append(out)
+                crop_square(composite_on_bg(im, alpha), box, SEVA_RES).save(out)
+                reg = staged_dir / f"reg_{i:02d}.png"
+                crop_square(im, box, SEVA_RES).save(reg)
+                a_img = Image.fromarray((alpha * 255 + 0.5).astype(np.uint8))
+                mattes.append(np.asarray(crop_square(a_img, box, SEVA_RES), np.float32) / 255.0)
+                seva_in.append(out)
+                reg_in.append(reg)
+            except JobCancelled:
+                raise
             except Exception as exc:
                 if i == 0:
                     raise
                 logger.warning("Skipping unreadable extra photo %s: %s", src_path, exc)
 
-        main_k = default_intrinsics(SEVA_RES)
-        if len(staged) == 1:
-            return staged, np.eye(4, dtype=np.float32)[None], main_k[None], 2.0, 0
-
+        prepared = PreparedInputs(
+            paths=seva_in[:1],
+            c2ws=np.eye(4, dtype=np.float32)[None],
+            ks=default_intrinsics(SEVA_RES)[None],
+            subject_depth=2.0,
+            n_extra=len(seva_in) - 1,
+            subject_only=matter is not None,
+            main_alpha=main_alpha,
+            main_box=main_box,
+        )
+        if len(seva_in) == 1:
+            return prepared
         if not vggt_available():
             logger.warning(
                 "%d extra photo(s) supplied but VGGT is not installed; using the main photo only.",
-                len(staged) - 1,
+                len(seva_in) - 1,
             )
-            return staged[:1], np.eye(4, dtype=np.float32)[None], main_k[None], 2.0, len(staged) - 1
+            return prepared
 
         if callable(progress_cb):
-            progress_cb(8, f"Estimating camera poses for {len(staged)} photos (VGGT)...")
-        reg = register_views(staged, SEVA_RES, gpu_index=gpu_index)
+            progress_cb(8, f"Estimating camera poses for {len(seva_in)} photos (VGGT)...")
+        reg = register_views(reg_in, SEVA_RES, gpu_index=gpu_index)
         kept = reg.kept
         logger.info(
             "Using %d/%d extra photo(s) as SEVA input views (subject depth %.3f)",
             len(kept) - 1,
-            len(staged) - 1,
+            len(seva_in) - 1,
             reg.subject_depth,
         )
-        return (
-            [staged[i] for i in kept],
-            reg.c2ws[kept],
-            reg.ks[kept],
-            reg.subject_depth,
-            len(staged) - 1,
-        )
+        prepared.paths = [seva_in[i] for i in kept]
+        prepared.c2ws = reg.c2ws[kept]
+        prepared.ks = reg.ks[kept]
+        prepared.subject_depth = reg.subject_depth
+        return prepared
 
     def _run_seva(
         self,
@@ -410,6 +526,9 @@ class SevaOrbitBackend(SplatBackend):
         gpu_index = int(params.get("gpu_index", 0))
         seva_steps = max(10, min(50, int(params.get("seva_steps", 30))))
         extra_views = [Path(p) for p in (params.get("extra_views") or []) if Path(p).exists()]
+        subject_only = _as_bool(params.get("subject_only", True))
+        want_backdrop = _as_bool(params.get("backdrop", False))
+        scene_dir = output_ply_path.parent
 
         orbit_video_out = output_ply_path.parent / "orbit.mp4"
 
@@ -425,13 +544,28 @@ class SevaOrbitBackend(SplatBackend):
 
         with tempfile.TemporaryDirectory(prefix="splatter_seva_") as tmp_dir:
             work_dir = Path(tmp_dir)
-            input_paths, input_c2ws, input_ks, subject_depth, n_extra = self._prepare_inputs(
-                image_path, extra_views, work_dir, gpu_index, progress_cb
-            )
+            matter = None
+            if subject_only:
+                if callable(progress_cb):
+                    progress_cb(6, "Cutting out the subject (BiRefNet)...")
+                matter = _load_matter(gpu_index)
+            try:
+                prep = self._prepare_inputs(
+                    image_path, extra_views, work_dir, gpu_index, progress_cb, matter
+                )
+            finally:
+                if matter is not None:
+                    matter.close()  # free VRAM for SEVA; reloaded for the output frames
+            input_paths, input_c2ws, input_ks = prep.paths, prep.c2ws, prep.ks
+            subject_depth, n_extra = prep.subject_depth, prep.n_extra
             check_cancelled(cancel_event)
             n_inputs = len(input_paths)
             target_c2ws = plan_orbit_rings(subject_depth, frames_per_ring, num_rings)
-            _mark("prepare_inputs" + ("+vggt" if n_inputs > 1 or n_extra else ""))
+            _mark(
+                "prepare_inputs"
+                + ("+matting" if matter is not None else "")
+                + ("+vggt" if n_inputs > 1 or n_extra else "")
+            )
 
             if callable(progress_cb):
                 progress_cb(
@@ -460,6 +594,15 @@ class SevaOrbitBackend(SplatBackend):
                 vlm_meta["seva_input_views"] = n_inputs
                 vlm_meta["seva_extra_photos_dropped"] = n_extra - (n_inputs - 1)
                 vlm_meta["seva_orbit_rings"] = num_rings
+                vlm_meta["subject_only"] = prep.subject_only
+
+            # Subject mattes for every frame (inputs + generated) to supervise alpha
+            alpha_masks: list[np.ndarray] | None = None
+            if prep.subject_only:
+                if callable(progress_cb):
+                    progress_cb(48, f"Cutting out the subject in {len(frame_paths)} orbit views...")
+                alpha_masks = _matte_frames(frame_paths, gpu_index, scene_dir / "masks", cancel_event)
+                _mark("matting_orbit_frames")
 
             # Optional VLM multi-view consistency critic before gsplat training
             frame_weights: list[float] | None = None
@@ -542,8 +685,26 @@ class SevaOrbitBackend(SplatBackend):
                 frame_weights=frame_weights,
                 init_sharp_ply=sharp_init_ply,
                 anchor_views=list(range(n_inputs)),
+                alpha_masks=alpha_masks,
+                bg_rgb=SUBJECT_BG,
             )
             _mark(f"gsplat_train({iterations} iters)")
+
+            backdrop_added = 0
+            if prep.subject_only and want_backdrop and prep.main_alpha is not None:
+                if callable(progress_cb):
+                    progress_cb(96, "Adding the photo's background as a backdrop...")
+                try:
+                    backdrop_added = append_backdrop(
+                        output_ply_path,
+                        Image.open(image_path).convert("RGB"),
+                        prep.main_alpha,
+                        prep.main_box,
+                        c2ws[0],
+                        ks[0],
+                    )
+                except Exception as exc:
+                    logger.warning("Backdrop skipped: %s", exc)
             logger.info("SEVA pipeline timings (s): %s", timings)
 
             # Export exact viewer camera pose matching SEVA frame 0 so the 3D viewer
@@ -559,7 +720,9 @@ class SevaOrbitBackend(SplatBackend):
                 # Training keeps 0.6-2.0x orbit radius empty; stop zoom-out before the
                 # viewer passes through the background shell.
                 orbit_r = float(np.median(np.linalg.norm(c2ws[:, :3, 3], axis=-1)))
-                camera_override["max_distance"] = round(1.7 * orbit_r, 4)
+                # A subject-only splat has nothing to fly through: allow a wider zoom-out
+                free_zoom = prep.subject_only and not backdrop_added
+                camera_override["max_distance"] = round((2.6 if free_zoom else 1.7) * orbit_r, 4)
 
             vlm_meta = params.get("_vlm_meta")
             if isinstance(vlm_meta, dict):

@@ -1246,3 +1246,19 @@ body,
   opacity: 0.4;
   cursor: not-allowed;
 }
+
+a.secondary-btn,
+a.toolbar-btn {
+  text-decoration: none;
+}
+
+.text-link {
+  color: var(--text-1, #9aa4b2);
+  font-size: 12px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.text-link:hover {
+  color: var(--text-0);
+}

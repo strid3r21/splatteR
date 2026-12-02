@@ -6,10 +6,12 @@ A Dockerized Web GUI for turning images into interactive **3D Gaussian Splats** 
 
 - **Model Switcher**:
   - **SEVA Orbit** *(default)* — Outside-in multi-ring orbit (1–3 camera heights) around the subject using Stability AI's **Stable Virtual Camera (SEVA)** + **`gsplat`** 3DGS training. Optional extra photos of the subject (any angle) are registered with **VGGT** and condition SEVA to keep the subject's likeness. Needs ~9 GB free VRAM and `HF_TOKEN`.
+    - **Subject only** *(on by default)* — the subject is cut out with **BiRefNet** (~1 GB download on first use), centred, and orbited on a plain background; the cut-outs also train the splat's transparency. A single photo's background can't be rebuilt from other angles, so this removes the floaters and dark halos it caused. Tick **Keep the photo's background as a flat backdrop** to put the original background (subject painted out) on a plane behind the subject.
   - **Apple SHARP** — Fast single-photo 3D scene (~1s, ~6–8 GB VRAM).
   - **3D Video** — Drop in a clip (up to 10 s): every frame becomes an Apple SHARP splat, packed into a compact streaming format (~16 bytes/splat) and played back in a built-in WebGL2 player. You can look around within ~30° of the original camera while it plays. About 1 s per frame on an RTX 4070 SUPER (~4–5 min for 10 s at 24 fps).
   - **Quick Preview** — Instant CPU-only relief splat for viewer testing.
 - **Multi-GPU Selector:** Automatically shows a **Target GPU** selector (`GPU 0` / `GPU 1`) when multiple GPUs are exposed to the container (e.g. dual RTX 3090 Unraid server).
+- **Logs & diagnostics:** every scene has a **Logs** button (gallery card, viewer toolbar, and failed/cancelled cards) that downloads a zip with the generation log (settings, GPU, every pipeline step and the SEVA/SHARP output), the scene record, the debug renders, SEVA's frames and the subject cut-outs. The scene ID is shown in the viewer and in the gallery tooltip.
 - **Interactive WebGL 3D Viewer** (`@mkkellogg/gaussian-splats-3d` + Three.js): Orbit, pan, zoom, Auto-Orbit, Reset View, Up-Axis switcher, Fullscreen, `.ply` import/export, and source/orbit video preview.
 
 ---

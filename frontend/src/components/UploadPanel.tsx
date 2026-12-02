@@ -61,6 +61,8 @@ export interface GenerateOptions {
   vlmModel: string;
   floatOverlays: boolean;
   vlmCritique: boolean;
+  subjectOnly: boolean;
+  backdrop: boolean;
 }
 
 interface UploadPanelProps {
@@ -110,6 +112,8 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
   const [vlmModel, setVlmModel] = useState("");
   const [floatOverlays, setFloatOverlays] = useState(true);
   const [vlmCritique, setVlmCritique] = useState(true);
+  const [subjectOnly, setSubjectOnly] = useState(true);
+  const [backdrop, setBackdrop] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [keepExtraViews, setKeepExtraViews] = useState(true);
   const [videoFps, setVideoFps] = useState(24);
@@ -186,6 +190,8 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
     if (typeof p.vlm_model === "string" && p.vlm_model) setVlmModel(p.vlm_model);
     if (typeof p.float_overlays === "boolean") setFloatOverlays(p.float_overlays);
     if (typeof p.vlm_critique === "boolean") setVlmCritique(p.vlm_critique);
+    setSubjectOnly(typeof p.subject_only === "boolean" ? p.subject_only : true);
+    setBackdrop(typeof p.backdrop === "boolean" ? p.backdrop : false);
     if (backends.some((b) => b.id === retrySource.backend)) {
       onSelectBackend(retrySource.backend);
     }
@@ -272,6 +278,8 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
       vlmModel: vlmModel.trim(),
       floatOverlays,
       vlmCritique,
+      subjectOnly,
+      backdrop: subjectOnly && backdrop,
     };
     if (isRetry && retrySource) {
       await onRetry(retrySource.id, opts);
@@ -581,6 +589,28 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
               <option value="custom">Custom</option>
             </select>
           </div>
+          <label className="check-row">
+            <input
+              type="checkbox"
+              checked={subjectOnly}
+              onChange={(e) => setSubjectOnly(e.target.checked)}
+            />
+            <span>Subject only (cut out the background)</span>
+          </label>
+          <p className="field-hint">
+            Orbits just the person or object. The photo's background can't be rebuilt from
+            other angles and is the main source of floaters and dark halos.
+          </p>
+          {subjectOnly && (
+            <label className="check-row">
+              <input
+                type="checkbox"
+                checked={backdrop}
+                onChange={(e) => setBackdrop(e.target.checked)}
+              />
+              <span>Keep the photo's background as a flat backdrop</span>
+            </label>
+          )}
           <div className="field-row">
             <div className="field-group" style={{ flex: 1 }}>
               <label htmlFor="rings-select">Orbit Rings</label>

@@ -100,6 +100,8 @@ export interface SceneSettings {
   vlmModel?: string;
   floatOverlays?: boolean;
   vlmCritique?: boolean;
+  subjectOnly?: boolean;
+  backdrop?: boolean;
 }
 
 function appendSettings(form: FormData, opts: SceneSettings): void {
@@ -117,7 +119,13 @@ function appendSettings(form: FormData, opts: SceneSettings): void {
   if (opts.vlmModel) form.append("vlm_model", opts.vlmModel);
   if (opts.floatOverlays !== undefined) form.append("float_overlays", String(opts.floatOverlays));
   if (opts.vlmCritique !== undefined) form.append("vlm_critique", String(opts.vlmCritique));
+  if (opts.subjectOnly !== undefined) form.append("subject_only", String(opts.subjectOnly));
+  if (opts.backdrop !== undefined) form.append("backdrop", String(opts.backdrop));
 }
+
+/** Per-scene diagnostics: the generation log, and a zip with log + debug images. */
+export const sceneLogUrl = (id: string) => `/api/scenes/${id}/log`;
+export const sceneDiagnosticsUrl = (id: string) => `/api/scenes/${id}/diagnostics.zip`;
 
 export async function generateScene(opts: SceneSettings & { file: File }): Promise<SceneRecord> {
   const form = new FormData();

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import signal
 import subprocess
@@ -12,6 +13,29 @@ from pathlib import Path
 from typing import Any
 
 from ..models import BackendInfo, CameraPreset
+
+# Child-process output goes to the per-scene job.log (DEBUG), not the container console.
+_subprocess_log = logging.getLogger("splatter.subprocess")
+_subprocess_log.setLevel(logging.DEBUG)
+SUBPROCESS_LOG_LINES = 400
+
+
+def _log_subprocess_output(cmd: list[str], code: int | None, out: str, err: str, secs: float) -> None:
+    """Log a finished child's output tail, collapsing tqdm-style carriage-return redraws."""
+    label = " ".join(Path(str(c)).name if i == 0 else str(c) for i, c in enumerate(cmd[:4]))
+    lines: list[str] = []
+    for stream, text in (("stdout", out), ("stderr", err)):
+        for raw in (text or "").split("\n"):  # not splitlines(): that also splits on \r
+            line = raw.rsplit("\r", 1)[-1].rstrip()
+            if line:
+                lines.append(f"[{stream}] {line}")
+    dropped = max(0, len(lines) - SUBPROCESS_LOG_LINES)
+    body = "\n".join(lines[-SUBPROCESS_LOG_LINES:])
+    _subprocess_log.debug(
+        "%s ... exited %s after %.1fs (%d output lines%s)\n%s",
+        label, code, secs, len(lines),
+        f", first {dropped} omitted" if dropped else "", body,
+    )
 
 
 class JobCancelled(BaseException):
@@ -75,7 +99,9 @@ def run_cancellable(
             raise
         out_f.seek(0)
         err_f.seek(0)
-        return subprocess.CompletedProcess(cmd, proc.returncode, out_f.read(), err_f.read())
+        out, err = out_f.read(), err_f.read()
+        _log_subprocess_output(cmd, proc.returncode, out, err, _time.monotonic() - t0)
+        return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
 
 
 def _scan_markers(markers: dict[str, float | None], files: tuple[Any, ...], elapsed: float) -> None:

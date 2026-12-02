@@ -4,6 +4,7 @@ import {
   Box,
   Compass,
   Download,
+  FileText,
   Glasses,
   Image as ImageIcon,
   Keyboard,
@@ -17,6 +18,7 @@ import {
 } from "lucide-react";
 import type { SceneRecord } from "../types";
 import { requestVrSession, useVrSupport, vrPlacement, type Vec3 } from "../xr";
+import { sceneDiagnosticsUrl, sceneLogUrl } from "../api";
 
 interface SplatViewerProps {
   scene: SceneRecord | null;
@@ -316,6 +318,15 @@ export const SplatViewer: React.FC<SplatViewerProps> = ({ scene, onCancel, onRet
                 <span>Cancel Run</span>
               </button>
             )}
+            <a
+              className="text-link"
+              style={{ marginTop: 10, display: "inline-block" }}
+              href={sceneLogUrl(scene.id)}
+              target="_blank"
+              rel="noreferrer"
+            >
+              View log so far
+            </a>
           </div>
         </div>
       )}
@@ -339,6 +350,15 @@ export const SplatViewer: React.FC<SplatViewerProps> = ({ scene, onCancel, onRet
                 <span>Retry with Different Settings</span>
               </button>
             )}
+            <a
+              className="secondary-btn"
+              style={{ marginTop: 8 }}
+              href={sceneDiagnosticsUrl(scene.id)}
+              download
+            >
+              <FileText size={13} />
+              <span>Download Logs</span>
+            </a>
           </div>
         </div>
       )}
@@ -374,6 +394,7 @@ export const SplatViewer: React.FC<SplatViewerProps> = ({ scene, onCancel, onRet
           {scene.duration_seconds !== null && scene.duration_seconds !== undefined && (
             <span className="hud-meta">{scene.duration_seconds}s</span>
           )}
+          <span className="hud-meta" title="Scene ID">ID {scene.id}</span>
         </div>
       )}
 
@@ -457,6 +478,16 @@ export const SplatViewer: React.FC<SplatViewerProps> = ({ scene, onCancel, onRet
               <span>.PLY</span>
             </a>
           )}
+
+          <a
+            className="toolbar-btn"
+            href={sceneDiagnosticsUrl(scene.id)}
+            download
+            title="Download logs, debug renders and SEVA frames (.zip)"
+          >
+            <FileText size={15} />
+            <span>Logs</span>
+          </a>
 
           {scene.vlm_analysis && (
             <button

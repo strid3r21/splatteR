@@ -5,12 +5,14 @@ import {
   CheckCircle2,
   Clock,
   Download,
+  FileText,
   Loader2,
   RotateCcw,
   Square,
   Trash2,
 } from "lucide-react";
 import type { SceneRecord } from "../types";
+import { sceneDiagnosticsUrl } from "../api";
 
 interface GalleryPanelProps {
   scenes: SceneRecord[];
@@ -58,7 +60,7 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
                 </div>
 
                 <div className="gallery-info">
-                  <div className="gallery-name" title={scene.name}>
+                  <div className="gallery-name" title={`${scene.name} · ID ${scene.id}`}>
                     {scene.name}
                   </div>
                   <div className="gallery-sub">
@@ -121,6 +123,14 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
                         <RotateCcw size={14} />
                       </button>
                     )}
+                  <a
+                    href={sceneDiagnosticsUrl(scene.id)}
+                    download
+                    className="icon-btn"
+                    title="Download logs & diagnostics (.zip)"
+                  >
+                    <FileText size={14} />
+                  </a>
                   {scene.ply_url && (
                     <a
                       href={scene.ply_url}

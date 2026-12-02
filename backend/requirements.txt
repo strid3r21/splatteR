@@ -4,3 +4,6 @@ python-multipart>=0.0.12
 pydantic>=2.9.0
 pillow>=10.4.0
 numpy>=1.26.0
+plyfile>=1.0
+timm>=0.9.16
+opencv-python-headless>=4.8

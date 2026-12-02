@@ -118,6 +118,8 @@ export const App: React.FC = () => {
     vlmModel: opts.vlmModel,
     floatOverlays: opts.floatOverlays,
     vlmCritique: opts.vlmCritique,
+    subjectOnly: opts.subjectOnly,
+    backdrop: opts.backdrop,
   });
 
   const submitScene = async (create: () => Promise<SceneRecord>, failMsg: string) => {

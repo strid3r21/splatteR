@@ -23,6 +23,7 @@ from pydantic import BaseModel
 from .auth import COOKIE_NAME, SESSION_TTL_SECONDS, PublicUser, UserRecord, UserStore
 from .backends import BACKENDS
 from .backends.base import JobCancelled
+from .joblog import JOB_LOG_NAME, capture_job_log
 from .backends.sharp_video_backend import MAX_DURATION_S, VIDEO_DIR_NAME
 from .config import settings
 from .models import GpuInfo, SceneRecord, SystemInfo, VlmStatus
@@ -37,6 +38,8 @@ logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
 )
+for _h in logging.getLogger().handlers:
+    _h.setLevel(logging.INFO)  # DEBUG detail (child-process output) only goes to job.log
 logger = logging.getLogger("splatter")
 SCENE_ID_RE = re.compile(r"[0-9a-f]{12}")
 VIDEO_FILE_RE = re.compile(r"manifest\.json|f\d{4}\.sv16")
@@ -163,8 +166,18 @@ def _free_gpu_memory() -> None:
 
 def _run_generation_job(scene_id: str, backend_id: str, image_path: Path) -> None:
     cancel_event = _cancel_events.setdefault(scene_id, threading.Event())
+    record = storage.get(scene_id)
+    header = {
+        "scene": scene_id,
+        "backend": backend_id,
+        "name": record.name if record else "?",
+        "params": {k: v for k, v in (record.params if record else {}).items() if not k.startswith("_")},
+    }
     try:
-        _run_generation_job_inner(scene_id, backend_id, image_path, cancel_event)
+        if record is None:  # deleted while queued: don't recreate its folder
+            return
+        with capture_job_log(storage.scene_dir(scene_id), header):
+            _run_generation_job_inner(scene_id, backend_id, image_path, cancel_event)
     finally:
         _cancel_events.pop(scene_id, None)
 
@@ -619,6 +632,8 @@ def _settings_params(
     vlm_model: str,
     float_overlays: bool,
     vlm_critique: bool,
+    subject_only: bool = True,
+    backdrop: bool = False,
 ) -> dict[str, Any]:
     return {
         "seed": seed,
@@ -633,6 +648,8 @@ def _settings_params(
         "vlm_model": vlm_model.strip(),
         "float_overlays": float_overlays,
         "vlm_critique": vlm_critique,
+        "subject_only": subject_only,
+        "backdrop": backdrop,
     }
 
 
@@ -656,6 +673,8 @@ async def generate_scene(
     vlm_model: str = Form(default=""),
     float_overlays: bool = Form(default=True),
     vlm_critique: bool = Form(default=True),
+    subject_only: bool = Form(default=True),
+    backdrop: bool = Form(default=False),
     user: UserRecord = Depends(get_current_user),
 ) -> SceneRecord:
     chosen_backend_id = _resolve_backend(backend)
@@ -689,7 +708,7 @@ async def generate_scene(
 
     params = _settings_params(
         seed, prompt, num_frames, orbit_rings, seva_steps, iterations, gpu_index,
-        use_vlm, vlm_model, float_overlays, vlm_critique,
+        use_vlm, vlm_model, float_overlays, vlm_critique, subject_only, backdrop,
     )
     params["extra_views"] = extra_views
     return _queue_scene(
@@ -805,6 +824,8 @@ async def retry_scene(
     vlm_model: str = Form(default=""),
     float_overlays: bool = Form(default=True),
     vlm_critique: bool = Form(default=True),
+    subject_only: bool = Form(default=True),
+    backdrop: bool = Form(default=False),
     fps: int = Form(default=24),
     start_s: float = Form(default=0.0),
     duration_s: float = Form(default=MAX_DURATION_S),
@@ -855,7 +876,7 @@ async def retry_scene(
 
     params = _settings_params(
         seed, prompt, num_frames, orbit_rings, seva_steps, iterations, gpu_index,
-        use_vlm, vlm_model, float_overlays, vlm_critique,
+        use_vlm, vlm_model, float_overlays, vlm_critique, subject_only, backdrop,
     )
     params["extra_views"] = extra_views
     params["retry_of"] = scene_id
@@ -948,6 +969,68 @@ def get_scene_debug_sheet(
     if not path.exists():
         raise HTTPException(status_code=404, detail="No debug sheet for this scene")
     return FileResponse(path, media_type="image/jpeg")
+
+
+DIAG_DIRS = ("seva_frames", "masks")
+
+
+@app.get("/api/scenes/{scene_id}/log")
+def get_scene_log(
+    scene_id: str, user: UserRecord = Depends(get_current_user)
+) -> FileResponse:
+    """The scene's generation log (pipeline steps, settings, child-process output)."""
+    record = _get_owned_scene(scene_id, user)
+    path = storage.scene_dir(scene_id) / JOB_LOG_NAME
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="No log for this scene (created before logs existed)")
+    return FileResponse(
+        path,
+        media_type="text/plain; charset=utf-8",
+        filename=f"{_safe_download_name(record.name)}-{scene_id}.log",
+    )
+
+
+@app.get("/api/scenes/{scene_id}/diagnostics.zip")
+def get_scene_diagnostics(
+    scene_id: str, user: UserRecord = Depends(get_current_user)
+) -> Response:
+    """Everything useful for diagnosing a run, minus the large outputs (.ply, videos)."""
+    import io
+    import zipfile
+
+    record = _get_owned_scene(scene_id, user)
+    scene_dir = storage.scene_dir(scene_id)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("scene.json", record.model_dump_json(indent=2))
+        for name in (JOB_LOG_NAME, "debug_views.jpg"):
+            if (scene_dir / name).is_file():
+                zf.write(scene_dir / name, name)
+        image = storage.get_image_path(scene_id)
+        if image is not None:
+            zf.write(image, image.name, compress_type=zipfile.ZIP_STORED)
+        for sub in DIAG_DIRS:
+            d = scene_dir / sub
+            if d.is_dir():
+                for f in sorted(d.iterdir()):
+                    if f.is_file() and not f.is_symlink():
+                        stored = f.suffix.lower() in {".jpg", ".jpeg", ".png"}
+                        zf.write(
+                            f,
+                            f"{sub}/{f.name}",
+                            compress_type=zipfile.ZIP_STORED if stored else zipfile.ZIP_DEFLATED,
+                        )
+    filename = f"{_safe_download_name(record.name)}-{scene_id}-diagnostics.zip"
+    return Response(
+        content=buf.getvalue(),
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+def _safe_download_name(name: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", name or "scene").strip("._")
+    return cleaned[:60] or "scene"
 
 
 @app.get("/api/scenes/{scene_id}/orbit.mp4")
