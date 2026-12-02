@@ -18,6 +18,60 @@ from .base import SplatBackend
 logger = logging.getLogger(__name__)
 
 
+def install_trellis_optional_stubs() -> None:
+    """Install a meta_path finder that stubs unused mesh-only TRELLIS deps if absent.
+
+    We only decode 3D Gaussians (`formats=['gaussian']`), never mesh extraction,
+    so optional CUDA mesh packages (kaolin, nvdiffrast, diffoctreerast) are not needed.
+    """
+    import importlib.abc
+    import importlib.machinery
+    import sys
+    import types
+
+    stub_roots = {"kaolin", "nvdiffrast", "diffoctreerast"}
+    missing_roots = {r for r in stub_roots if importlib.util.find_spec(r) is None}
+    if not missing_roots:
+        return
+
+    class _StubModule(types.ModuleType):
+        def __init__(self, fullname: str) -> None:
+            super().__init__(fullname)
+            self.__path__ = []  # Mark as package so arbitrary submodules import cleanly
+
+        def __getattr__(self, name: str) -> Any:
+            if name.startswith("__") and name.endswith("__"):
+                raise AttributeError(name)
+            return _StubModule(f"{self.__name__}.{name}")
+
+        def __call__(self, *args: Any, **kwargs: Any) -> Any:
+            return None
+
+    class _StubLoader(importlib.abc.Loader):
+        def create_module(self, spec: importlib.machinery.ModuleSpec) -> types.ModuleType:
+            return _StubModule(spec.name)
+
+        def exec_module(self, module: types.ModuleType) -> None:
+            pass
+
+    class _StubFinder(importlib.abc.MetaPathFinder):
+        def find_spec(
+            self,
+            fullname: str,
+            path: Any = None,
+            target: Any = None,
+        ) -> importlib.machinery.ModuleSpec | None:
+            root = fullname.split(".", 1)[0]
+            if root in missing_roots:
+                return importlib.machinery.ModuleSpec(
+                    fullname, _StubLoader(), is_package=True
+                )
+            return None
+
+    if not any(type(f).__name__ == "_StubFinder" for f in sys.meta_path):
+        sys.meta_path.append(_StubFinder())
+
+
 class TrellisBackend(SplatBackend):
     """Runs Microsoft TRELLIS to generate full 360° object 3D Gaussian Splats."""
 
@@ -66,31 +120,7 @@ class TrellisBackend(SplatBackend):
         os.environ.setdefault("ATTN_BACKEND", "sdpa")
         os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
-        # We only decode 3D Gaussians (`formats=['gaussian']`), never mesh extraction.
-        # Stub optional mesh-only libs (kaolin/nvdiffrast/diffoctreerast) if absent.
-        import sys
-        import types
-
-        class _StubModule(types.ModuleType):
-            def __getattr__(self, name: str) -> Any:
-                if name.startswith("__") and name.endswith("__"):
-                    raise AttributeError(name)
-                return _StubModule(f"{self.__name__}.{name}")
-
-            def __call__(self, *args: Any, **kwargs: Any) -> Any:
-                return None
-
-        for opt_mod in (
-            "kaolin",
-            "kaolin.ops",
-            "kaolin.ops.conversions",
-            "nvdiffrast",
-            "nvdiffrast.torch",
-            "diffoctreerast",
-        ):
-            if importlib.util.find_spec(opt_mod.split(".")[0]) is None and opt_mod not in sys.modules:
-                sys.modules[opt_mod] = _StubModule(opt_mod)
-
+        install_trellis_optional_stubs()
         from trellis.pipelines import TrellisImageTo3DPipeline  # type: ignore
 
         logger.info("Loading TRELLIS pipeline on cuda:%d: %s", dev_idx, settings.TRELLIS_MODEL_ID)
