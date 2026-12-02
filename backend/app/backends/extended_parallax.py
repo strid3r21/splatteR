@@ -263,6 +263,7 @@ def run_extended_parallax(
             env = dict(sharp_env)
             env.setdefault("HF_HOME", str(settings.CACHE_DIR / "huggingface"))
             env["SPLATTER_ANYPAINT_DIR"] = str(ANYPAINT_DIR)
+            env.pop("PYTHONPATH", None)  # the MOSS venv must not see the app's packages
 
             def poll() -> None:
                 done = sum(1 for j in jobs if Path(j["out"]).exists())

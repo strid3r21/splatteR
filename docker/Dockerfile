@@ -71,15 +71,17 @@ RUN pip install --no-deps git+https://github.com/facebookresearch/vggt.git@a288d
 
 # MOSS-Image + community AnyPaint adapter (inpainting for SHARP "extended parallax").
 # It needs transformers 5.x and a pinned DiffSynth-Studio, which would break SEVA/VGGT,
-# so it gets its own venv that sees /opt/venv's packages (torch 2.8) through a .pth file
-# placed after its own site-packages, so its pinned versions win.
+# and its DiffSynth deps need torch >= 2.10, so it gets a fully separate venv with its own
+# torch (cu128 wheels, same driver requirement as the app) and no PIP_CONSTRAINT.
 # Runtime code and adapter are pinned to one revision and checked against its SHA256SUMS;
 # the runtime pins the base model and DMD2 weights (downloaded on first use) by revision.
 ARG ANYPAINT_REV=7edba8f26d216f5260a940c6de9e43bfa52df60f
 RUN python3.11 -m venv /opt/moss-venv && \
-    echo /opt/venv/lib/python3.11/site-packages > /opt/moss-venv/lib/python3.11/site-packages/_splatter_base.pth && \
-    /opt/moss-venv/bin/pip install "transformers==5.5.3" "peft==0.18.1" "optimum-quanto==0.2.4" \
-        "accelerate>=1.12" "safetensors>=0.6" \
+    env -u PIP_CONSTRAINT /opt/moss-venv/bin/pip install --upgrade pip && \
+    env -u PIP_CONSTRAINT /opt/moss-venv/bin/pip install --index-url https://download.pytorch.org/whl/cu128 \
+        "torch>=2.10" torchvision && \
+    env -u PIP_CONSTRAINT /opt/moss-venv/bin/pip install "transformers==5.5.3" "peft==0.18.1" "optimum-quanto==0.2.4" \
+        "accelerate>=1.12" "safetensors>=0.6" numpy "Pillow>=10.1" opencv-python-headless huggingface_hub \
         "diffsynth @ git+https://github.com/modelscope/DiffSynth-Studio.git@55fdfb23987672528d2cf71f4a9d44aba44c1863" && \
     python -c "from huggingface_hub import hf_hub_download as d; [d('yijunwang2/moss-anypaint', f, revision='${ANYPAINT_REV}', local_dir='/opt/moss-anypaint') for f in ('__init__.py','_adapters.py','anypaint.py','moss_model.py','pipeline.py','runtime_lock.json','moss_anypaint_rank32.safetensors','LICENSE','NOTICE')]" && \
     cd /opt/moss-anypaint && rm -rf .cache && printf '%s\n' \
@@ -91,7 +93,7 @@ RUN python3.11 -m venv /opt/moss-venv && \
       "c2df322ef7158af7b847c62290ca2862fc30e50e43d422ed7b33fd00f6586a4c  runtime_lock.json" \
       "151701bc1a4f572bb62af22e4bc2c6db5b3a755b95c1ae93ad1a388d1ec17078  moss_anypaint_rank32.safetensors" \
       | sha256sum -c - && \
-    cd /opt/moss-anypaint && /opt/moss-venv/bin/python -c "import torch, transformers; assert torch.__version__.startswith('2.8.0'), torch.__version__; from diffsynth.pipelines.moss_image import MOSSImagePipeline, MOSSImageUnit_PromptEmbedder; import pipeline, moss_model, _adapters, anypaint; from optimum.quanto import qfloat8; print('AnyPaint runtime OK, transformers', transformers.__version__)" && \
+    cd /opt/moss-anypaint && /opt/moss-venv/bin/python -c "import torch, transformers; print('moss torch', torch.__version__, torch.version.cuda); from diffsynth.pipelines.moss_image import MOSSImagePipeline, MOSSImageUnit_PromptEmbedder; import pipeline, moss_model, _adapters, anypaint; from optimum.quanto import qfloat8; print('AnyPaint runtime OK, transformers', transformers.__version__)" && \
     python -c "import transformers; print('system transformers', transformers.__version__)"
 
 WORKDIR /app
