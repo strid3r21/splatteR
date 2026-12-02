@@ -101,6 +101,8 @@ export const App: React.FC = () => {
   const [retrySource, setRetrySource] = useState<SceneRecord | null>(null);
   // Scene open in the splat editor (erase / combine), if any
   const [editingId, setEditingId] = useState<string | null>(null);
+  // Photo splat open in phone Cardboard VR, if any
+  const [cardboardId, setCardboardId] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   // Phones: the sidebar becomes a slide-over drawer above the viewer
   const MOBILE_QUERY = "(max-width: 768px)";
@@ -319,6 +321,7 @@ export const App: React.FC = () => {
   }
 
   const selectedScene = scenes.find((s) => s.id === selectedSceneId) ?? null;
+  const cardboardScene = scenes.find((s) => s.id === cardboardId && s.status === "completed" && s.ply_url) ?? null;
   const editingScene = scenes.find((s) => s.id === editingId && s.status === "completed" && s.ply_url) ?? null;
   const comparePair = compareIds
     .map((id) => scenes.find((s) => s.id === id))
@@ -455,6 +458,7 @@ export const App: React.FC = () => {
                 setSelectedSceneId(closing ? null : s.id);
                 if (compareScenes) setCompareIds([]); // picking a scene leaves compare view
                 setEditingId(null);
+                setCardboardId(null);
                 if (!closing) closeDrawerOnMobile();
               }}
               onDelete={(id) => void handleDelete(id)}
@@ -482,7 +486,15 @@ export const App: React.FC = () => {
         )}
 
         <main className="viewport-area">
-          {editingScene ? (
+          {cardboardScene ? (
+            <VideoSplatPlayer
+              key={`cb:${cardboardScene.id}:${cardboardScene.ply_url}`}
+              scene={cardboardScene}
+              photo
+              autoCardboard
+              onClose={() => setCardboardId(null)}
+            />
+          ) : editingScene ? (
             <SplatEditor
               key={`${editingScene.id}:${editingScene.ply_url}`}
               scene={editingScene}
@@ -494,6 +506,7 @@ export const App: React.FC = () => {
                 );
                 setSelectedSceneId(rec.id);
                 setEditingId(null);
+                setCardboardId(null);
               }}
             />
           ) : compareScenes ? (
@@ -508,6 +521,7 @@ export const App: React.FC = () => {
               onCancel={(id) => void handleCancel(id)}
               onRetry={handleStartRetry}
               onClose={() => setSelectedSceneId(null)}
+              onCardboard={(s) => setCardboardId(s.id)}
               onEdit={(s) => {
                 setEditingId(s.id);
                 closeDrawerOnMobile();
@@ -531,6 +545,7 @@ export const App: React.FC = () => {
             if (compareScenes) setCompareIds([]);
             setShowGallery(false);
             setEditingId(null);
+            setCardboardId(null);
             closeDrawerOnMobile();
           }}
           onToggleCompare={(s) => {

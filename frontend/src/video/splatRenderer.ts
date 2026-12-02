@@ -220,9 +220,8 @@ export class SplatRenderer {
     return this.gl;
   }
 
-  /** Desktop: draw one view filling the canvas. */
-  render(view: Float32Array, fovY: number): void {
-    const gl = this.gl;
+  /** Match the canvas resolution to its on-screen size; returns [width, height]. */
+  fitCanvas(): [number, number] {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const w = Math.max(1, Math.floor(this.canvas.clientWidth * dpr));
     const h = Math.max(1, Math.floor(this.canvas.clientHeight * dpr));
@@ -230,6 +229,12 @@ export class SplatRenderer {
       this.canvas.width = w;
       this.canvas.height = h;
     }
+    return [w, h];
+  }
+
+  /** Desktop: draw one view filling the canvas. */
+  render(view: Float32Array, fovY: number): void {
+    const [w, h] = this.fitCanvas();
     const fy = (0.5 * h) / Math.tan(0.5 * fovY);
     const fx = fy;
     const near = 0.02;

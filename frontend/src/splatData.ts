@@ -33,13 +33,21 @@ export interface SplatData {
   vertexHeader: string[];
 }
 
-export function parseSplatPly(buffer: ArrayBuffer): SplatData {
+interface PlyLayout {
+  count: number;
+  offset: number;
+  stride: number;
+  at: Record<string, { off: number; read: Reader }>;
+  vertexHeader: string[];
+}
+
+function plyLayout(buffer: ArrayBuffer): PlyLayout {
   const head = new TextDecoder().decode(new Uint8Array(buffer, 0, Math.min(buffer.byteLength, 65536)));
   const end = head.indexOf("end_header\n");
   if (!head.startsWith("ply") || end < 0) throw new Error("Not a .ply file");
   const lines = head.slice(0, end).split("\n").map((l) => l.trim());
   if (!lines.some((l) => l === "format binary_little_endian 1.0")) {
-    throw new Error("Only binary little-endian .ply splats can be edited");
+    throw new Error("Only binary little-endian .ply splats are supported");
   }
   type Elem = { name: string; count: number; props: { name: string; type: string; list: boolean }[]; lines: string[] };
   const elems: Elem[] = [];
@@ -73,8 +81,12 @@ export function parseSplatPly(buffer: ArrayBuffer): SplatData {
     o += TYPE_SIZES[p.type];
   }
   for (const k of ["x", "y", "z", "opacity"]) if (!at[k]) throw new Error(`This .ply has no '${k}' (not a Gaussian splat)`);
-  const n = v.count;
-  if (offset + n * stride > buffer.byteLength) throw new Error("The .ply file is truncated");
+  if (offset + v.count * stride > buffer.byteLength) throw new Error("The .ply file is truncated");
+  return { count: v.count, offset, stride, at, vertexHeader: v.lines };
+}
+
+export function parseSplatPly(buffer: ArrayBuffer): SplatData {
+  const { count: n, offset, stride, at, vertexHeader } = plyLayout(buffer);
   const dv = new DataView(buffer);
   const xyz = new Float32Array(n * 3);
   const opacity = new Float32Array(n);
@@ -85,7 +97,81 @@ export function parseSplatPly(buffer: ArrayBuffer): SplatData {
     xyz[3 * i + 2] = Z.read(dv, b + Z.off);
     opacity[i] = 1 / (1 + Math.exp(-A.read(dv, b + A.off)));
   }
-  return { count: n, xyz, opacity, buffer, vertexOffset: offset, stride, vertexHeader: v.lines };
+  return { count: n, xyz, opacity, buffer, vertexOffset: offset, stride, vertexHeader };
+}
+
+// Same quantisation as the 3D-video frames (backend/app/backends/sharp_video_worker.py)
+export const SV16_LOG_SCALE_MIN = -10;
+export const SV16_LOG_SCALE_MAX = 3;
+const SH_C0 = 0.28209479177387814;
+
+/** A whole .ply splat as one SV16 frame for the WebGL2 splat renderer (Cardboard view). */
+export function plyToSv16(buffer: ArrayBuffer): { sv16: ArrayBuffer; count: number } {
+  const { count: n0, offset, stride, at } = plyLayout(buffer);
+  const dv = new DataView(buffer);
+  const need = ["scale_0", "scale_1", "scale_2", "rot_0", "rot_1", "rot_2", "rot_3"];
+  for (const k of need) if (!at[k]) throw new Error(`This .ply has no '${k}' (not a Gaussian splat)`);
+  const dc = at.f_dc_0 && at.f_dc_1 && at.f_dc_2;
+  const rgb8 = !dc && at.red && at.green && at.blue;
+  // drop invisible splats: they cost draw time and nothing else
+  const keep: number[] = [];
+  const A = at.opacity;
+  for (let i = 0, b = offset; i < n0; i++, b += stride) {
+    if (A.read(dv, b + A.off) > -5.5) keep.push(i); // opacity > ~0.4%
+  }
+  const n = keep.length;
+  const bmin = [Infinity, Infinity, Infinity], bmax = [-Infinity, -Infinity, -Infinity];
+  const P = [at.x, at.y, at.z];
+  for (const i of keep) {
+    const b = offset + i * stride;
+    for (let k = 0; k < 3; k++) {
+      const v = P[k].read(dv, b + P[k].off);
+      if (v < bmin[k]) bmin[k] = v;
+      if (v > bmax[k]) bmax[k] = v;
+    }
+  }
+  if (!n) for (let k = 0; k < 3; k++) { bmin[k] = 0; bmax[k] = 1; }
+  const ext = bmin.map((m, k) => Math.max(bmax[k] - m, 1e-6));
+  const out = new ArrayBuffer(32 + 16 * n);
+  const o = new DataView(out);
+  o.setUint8(0, 83); o.setUint8(1, 86); o.setUint8(2, 49); o.setUint8(3, 54); // "SV16"
+  o.setUint32(4, n, true);
+  for (let k = 0; k < 3; k++) {
+    o.setFloat32(8 + 4 * k, bmin[k], true);
+    o.setFloat32(20 + 4 * k, bmin[k] + ext[k], true);
+  }
+  const u8 = new Uint8Array(out);
+  const S = [at.scale_0, at.scale_1, at.scale_2];
+  const Q = [at.rot_0, at.rot_1, at.rot_2, at.rot_3];
+  const C = dc ? [at.f_dc_0, at.f_dc_1, at.f_dc_2] : rgb8 ? [at.red, at.green, at.blue] : null;
+  const lsRange = SV16_LOG_SCALE_MAX - SV16_LOG_SCALE_MIN;
+  const clampByte = (v: number) => (v < 0 ? 0 : v > 255 ? 255 : Math.round(v));
+  let w = 32;
+  for (const i of keep) {
+    const b = offset + i * stride;
+    for (let k = 0; k < 3; k++) {
+      const q = Math.round(((P[k].read(dv, b + P[k].off) - bmin[k]) / ext[k]) * 65535);
+      o.setUint16(w + 2 * k, q < 0 ? 0 : q > 65535 ? 65535 : q, true);
+    }
+    for (let k = 0; k < 3; k++) {
+      u8[w + 6 + k] = clampByte(((S[k].read(dv, b + S[k].off) - SV16_LOG_SCALE_MIN) / lsRange) * 255);
+    }
+    let qw = Q[0].read(dv, b + Q[0].off), qx = Q[1].read(dv, b + Q[1].off);
+    let qy = Q[2].read(dv, b + Q[2].off), qz = Q[3].read(dv, b + Q[3].off);
+    const len = Math.hypot(qw, qx, qy, qz) || 1;
+    const sgn = qw < 0 ? -1 : 1; // w >= 0 is implied when decoding
+    qx = (sgn * qx) / len; qy = (sgn * qy) / len; qz = (sgn * qz) / len;
+    o.setInt8(w + 9, Math.max(-127, Math.min(127, Math.round(qx * 127))));
+    o.setInt8(w + 10, Math.max(-127, Math.min(127, Math.round(qy * 127))));
+    o.setInt8(w + 11, Math.max(-127, Math.min(127, Math.round(qz * 127))));
+    for (let k = 0; k < 3; k++) {
+      const raw = C ? C[k].read(dv, b + C[k].off) : 0;
+      u8[w + 12 + k] = clampByte((dc ? raw * SH_C0 + 0.5 : rgb8 ? raw / 255 : 0.7) * 255);
+    }
+    u8[w + 15] = clampByte((1 / (1 + Math.exp(-A.read(dv, b + A.off)))) * 255);
+    w += 16;
+  }
+  return { sv16: out, count: n };
 }
 
 /** A .ply holding only the splats still alive (used when live editing is unavailable). */

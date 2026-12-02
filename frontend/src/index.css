@@ -2514,3 +2514,67 @@ a.toolbar-btn {
   background: rgba(16, 20, 29, 0.8);
   border: 1px solid var(--border-strong);
 }
+
+/* ---------- Cardboard VR ---------- */
+.cardboard-on {
+  position: fixed;
+  inset: 0;
+  z-index: 2000;
+  background: #000;
+}
+.cardboard-on .video-canvas {
+  width: 100%;
+  height: 100%;
+}
+.cardboard-divider {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 2px;
+  margin-left: -1px;
+  background: rgba(255, 255, 255, 0.25);
+  pointer-events: none;
+  z-index: 3;
+}
+.cardboard-ui {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  justify-content: center;
+  max-width: 90%;
+  background: rgba(16, 20, 29, 0.88);
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  padding: 10px 12px;
+  color: var(--text-1);
+  font-size: 13px;
+}
+.cardboard-ui button {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-3);
+  color: var(--text-0);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.cardboard-ui small {
+  flex-basis: 100%;
+  text-align: center;
+  color: var(--warn);
+}
+.cb-label {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+}

@@ -9,7 +9,12 @@ import android.content.ActivityNotFoundException
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
@@ -19,6 +24,8 @@ import android.text.InputType
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
@@ -41,7 +48,7 @@ import android.widget.Toast
  * can't do on a plain-HTTP home server: the camera app for photos and scans, file
  * picking, downloads, and remembering the server address.
  */
-class MainActivity : Activity() {
+class MainActivity : Activity(), SensorEventListener {
 
     private lateinit var web: WebView
     private var fileCallback: ValueCallback<Array<Uri>>? = null
@@ -50,6 +57,12 @@ class MainActivity : Activity() {
     private var pendingWebPermission: PermissionRequest? = null
 
     private val prefs by lazy { getSharedPreferences("splatter", Context.MODE_PRIVATE) }
+
+    // Cardboard head tracking: latest device orientation as "w,x,y,z"
+    private val sensors by lazy { getSystemService(SENSOR_SERVICE) as SensorManager }
+    private var poseActive = false
+    @Volatile private var latestPose = ""
+    private val quat = FloatArray(4)
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -110,6 +123,43 @@ class MainActivity : Activity() {
     override fun onPause() {
         super.onPause()
         CookieManager.getInstance().flush() // stay logged in
+        if (poseActive) sensors.unregisterListener(this)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (poseActive) registerPose()
+    }
+
+    // ---------- Cardboard: head tracking + landscape fullscreen ----------
+
+    private fun registerPose() {
+        val s = sensors.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
+            ?: sensors.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
+            ?: return
+        sensors.registerListener(this, s, SensorManager.SENSOR_DELAY_GAME)
+    }
+
+    override fun onSensorChanged(event: SensorEvent) {
+        SensorManager.getQuaternionFromVector(quat, event.values)
+        latestPose = "${quat[0]},${quat[1]},${quat[2]},${quat[3]}"
+    }
+
+    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+
+    private fun setCardboardMode(on: Boolean) {
+        requestedOrientation =
+            if (on) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        window.insetsController?.let {
+            if (on) {
+                it.hide(WindowInsets.Type.systemBars())
+                it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            } else {
+                it.show(WindowInsets.Type.systemBars())
+            }
+        }
+        if (on) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
     @Deprecated("Deprecated in Java")
@@ -193,6 +243,27 @@ class MainActivity : Activity() {
 
         @JavascriptInterface
         fun version(): String = appVersion()
+
+        @JavascriptInterface
+        fun startPose() = runOnUiThread {
+            if (!poseActive) {
+                poseActive = true
+                latestPose = ""
+                registerPose()
+            }
+        }
+
+        @JavascriptInterface
+        fun stopPose() = runOnUiThread {
+            poseActive = false
+            sensors.unregisterListener(this@MainActivity)
+        }
+
+        @JavascriptInterface
+        fun pose(): String = latestPose
+
+        @JavascriptInterface
+        fun setCardboard(on: Boolean) = runOnUiThread { setCardboardMode(on) }
     }
 
     // ---------- navigation ----------

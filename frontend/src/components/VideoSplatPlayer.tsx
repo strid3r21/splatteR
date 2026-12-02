@@ -1,8 +1,35 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Glasses, Loader2, Pause, Play, Repeat, RotateCcw, Video } from "lucide-react";
+import { Glasses, Loader2, Minus, Pause, Play, Plus, Repeat, RotateCcw, Video, X } from "lucide-react";
 import type { SceneRecord } from "../types";
 import { SplatRenderer } from "../video/splatRenderer";
 import { placementMatrix, requestVrSession, useVrSupport, vrPlacement, xrViewParams } from "../xr";
+import { plyToSv16, SV16_LOG_SCALE_MAX, SV16_LOG_SCALE_MIN } from "../splatData";
+import {
+  applyOffset,
+  enterCardboardScreen,
+  exitCardboardScreen,
+  HeadTracker,
+  headingOffset,
+  headTrackingAvailable,
+  poseFromView,
+  quatFromYawPitch,
+  stereoViews,
+  type ScenePose,
+} from "../cardboard";
+
+const CARDBOARD_FOV = (85 * Math.PI) / 180;
+const IPD_M = 0.064;
+
+interface CardboardState {
+  on: boolean;
+  tracker: HeadTracker | null;
+  offset: [number, number, number, number] | null;
+  pose: ScenePose | null;
+  ipdScale: number;
+  dragYaw: number;
+  dragPitch: number;
+  sensor: boolean;
+}
 
 interface Manifest {
   fps: number;
@@ -93,7 +120,26 @@ function viewMatrix(o: OrbitState): Float32Array {
   ]);
 }
 
-export const VideoSplatPlayer: React.FC<{ scene: SceneRecord; onClose?: () => void }> = ({ scene, onClose }) => {
+interface PlayerProps {
+  scene: SceneRecord;
+  onClose?: () => void;
+  /** show the scene's photo splat (.ply) instead of its 3D video (used for Cardboard) */
+  photo?: boolean;
+  /** open straight into Cardboard mode */
+  autoCardboard?: boolean;
+}
+
+export const VideoSplatPlayer: React.FC<PlayerProps> = ({ scene, onClose, photo = false, autoCardboard = false }) => {
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const [cardboard, setCardboard] = useState(false);
+  const [cbUi, setCbUi] = useState(true);
+  const cbRef = useRef<CardboardState>({
+    on: false, tracker: null, offset: null, pose: null, ipdScale: 1, dragYaw: 0, dragPitch: 0, sensor: false,
+  });
+  const upRef = useRef<[number, number, number]>(
+    photo && scene.camera?.camera_up?.length === 3 ? (scene.camera.camera_up as [number, number, number]) : [0, -1, 0]
+  );
+  const currentViewRef = useRef<Float32Array | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [manifest, setManifest] = useState<Manifest | null>(null);
   const [loaded, setLoaded] = useState(0);
@@ -124,7 +170,44 @@ export const VideoSplatPlayer: React.FC<{ scene: SceneRecord; onClose?: () => vo
 
   // Load manifest + all frames (kept in memory for smooth looping playback)
   useEffect(() => {
-    if (!scene.video_url) return;
+    if (!photo || !scene.ply_url) return;
+    const abort = new AbortController();
+    setManifest(null);
+    setLoaded(0);
+    setError(null);
+    framesRef.current = [];
+    staticRef.current = null;
+    camsRef.current = null;
+    void (async () => {
+      try {
+        const res = await fetch(scene.ply_url!, { signal: abort.signal });
+        if (!res.ok) throw new Error(`Could not load the splat (${res.status})`);
+        const buf = await res.arrayBuffer();
+        setLoadedBytes(buf.byteLength);
+        const { sv16, count } = plyToSv16(buf);
+        framesRef.current = [sv16];
+        const cam = scene.camera;
+        const p = cam?.initial_position ?? [0, 0, 0];
+        const l = cam?.initial_look_at ?? [0, 0, 2];
+        const td = Math.max(0.3, Math.hypot(l[0] - p[0], l[1] - p[1], l[2] - p[2]));
+        homeRef.current = { yaw: 0, pitch: 0, dist: td, target: [0, 0, td] };
+        orbitRef.current = { ...homeRef.current, target: [...homeRef.current.target] as V3 };
+        viewDirtyRef.current = true;
+        setManifest({
+          fps: 1, frame_count: 1, frames: ["scene.ply"], splat_counts: [count], target_depth: td,
+          focal_px: 1000, width: 1000, height: 1000 * 2 * Math.tan((30 * Math.PI) / 180),
+          log_scale_min: SV16_LOG_SCALE_MIN, log_scale_max: SV16_LOG_SCALE_MAX,
+        });
+        setLoaded(1);
+      } catch (err: any) {
+        if (!abort.signal.aborted) setError(err?.message || "Failed to load the splat.");
+      }
+    })();
+    return () => abort.abort();
+  }, [photo, scene.ply_url]);
+
+  useEffect(() => {
+    if (photo || !scene.video_url) return;
     const base = scene.video_url.replace(/manifest\.json$/, "");
     const abort = new AbortController();
     setManifest(null);
@@ -293,6 +376,28 @@ export const VideoSplatPlayer: React.FC<{ scene: SceneRecord; onClose?: () => vo
       const shown = gpuFrame >= 0 ? gpuFrame : wantedFrameRef.current;
       const following = Boolean(followRef.current && cams);
       const view = following ? viewFromC2w(cams![shown]) : viewMatrix(orbitRef.current);
+      currentViewRef.current = view;
+      const cb = cbRef.current;
+      if (cb.on && cb.pose) {
+        // Cardboard: both eyes side by side, steered by the phone's orientation
+        let head = cb.tracker?.get() ?? null;
+        if (head) {
+          if (!cb.offset) cb.offset = headingOffset(head);
+          head = applyOffset(cb.offset, head);
+          cb.sensor = true;
+          if (cb.dragYaw) head = applyOffset(quatFromYawPitch(cb.dragYaw, 0), head);
+        } else {
+          head = quatFromYawPitch(cb.dragYaw, cb.dragPitch);
+        }
+        const [w, h] = renderer.fitCanvas();
+        const ipd = IPD_M * cb.ipdScale * (photo ? 1 : 1);
+        const { views, center } = stereoViews(cb.pose, head, ipd, w, h, CARDBOARD_FOV);
+        viewDirtyRef.current = true; // the head keeps moving: keep re-sorting
+        update(now, center);
+        renderer.renderViews(null, views);
+        raf = requestAnimationFrame(tick);
+        return;
+      }
       if (following && playRef.current.playing) viewDirtyRef.current = true; // camera moves with the video
       update(now, view);
       renderer.render(view, fovY);
@@ -356,7 +461,14 @@ export const VideoSplatPlayer: React.FC<{ scene: SceneRecord; onClose?: () => vo
     let panMode = false;
     const td = manifest.target_depth || 2;
 
+    let cbStart: { x: number; y: number; moved: boolean } | null = null;
     const onDown = (e: PointerEvent) => {
+      if (cbRef.current.on) {
+        canvas.setPointerCapture(e.pointerId);
+        cbStart = { x: e.clientX, y: e.clientY, moved: false };
+        pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        return;
+      }
       const cams = camsRef.current;
       if (followRef.current && cams) {
         // Take over from wherever the original camera is right now
@@ -378,6 +490,14 @@ export const VideoSplatPlayer: React.FC<{ scene: SceneRecord; onClose?: () => vo
       const dx = e.clientX - prev.x;
       const dy = e.clientY - prev.y;
       pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (cbRef.current.on) {
+        // drag turns you around (and looks up/down when there's no motion sensor)
+        const cb = cbRef.current;
+        if (cbStart && Math.hypot(e.clientX - cbStart.x, e.clientY - cbStart.y) > 10) cbStart.moved = true;
+        cb.dragYaw += dx * 0.005;
+        if (!cb.sensor) cb.dragPitch = Math.max(-1.4, Math.min(1.4, cb.dragPitch + dy * 0.005));
+        return;
+      }
       const o = orbitRef.current;
       if (pointers.size === 2) {
         const [a, b] = [...pointers.values()];
@@ -399,11 +519,14 @@ export const VideoSplatPlayer: React.FC<{ scene: SceneRecord; onClose?: () => vo
       viewDirtyRef.current = true;
     };
     const onUp = (e: PointerEvent) => {
+      if (cbRef.current.on && cbStart && !cbStart.moved) setCbUi((v) => !v); // tap: show/hide buttons
+      cbStart = null;
       pointers.delete(e.pointerId);
       if (pointers.size < 2) pinchDist = 0;
     };
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
+      if (cbRef.current.on) return;
       const cams = camsRef.current;
       if (followRef.current && cams) {
         orbitRef.current = orbitFromC2w(cams[wantedFrameRef.current] ?? cams[0], orbitRef.current.dist);
@@ -469,6 +592,64 @@ export const VideoSplatPlayer: React.FC<{ scene: SceneRecord; onClose?: () => vo
   }, [loop]);
   togglePlayRef.current = togglePlay;
 
+  // ---------- Cardboard ----------
+  const enterCardboard = async () => {
+    const cb = cbRef.current;
+    if (cb.on) return;
+    const view = currentViewRef.current ?? viewMatrix(orbitRef.current);
+    const tracker = new HeadTracker();
+    await tracker.start(); // inside the tap: iOS asks for motion access here
+    if (wrapRef.current) await enterCardboardScreen(wrapRef.current);
+    Object.assign(cb, {
+      on: true, tracker, offset: null, pose: poseFromView(view, upRef.current), dragYaw: 0, dragPitch: 0, sensor: false,
+    });
+    setCardboard(true);
+    setCbUi(true);
+    window.setTimeout(() => setCbUi(false), 3500);
+  };
+
+  const exitCardboard = useCallback(async () => {
+    const cb = cbRef.current;
+    if (!cb.on) return;
+    cb.on = false;
+    cb.tracker?.stop();
+    cb.tracker = null;
+    setCardboard(false);
+    viewDirtyRef.current = true;
+    await exitCardboardScreen();
+    if (autoCardboard) onClose?.();
+  }, [autoCardboard, onClose]);
+
+  const recenter = () => {
+    const cb = cbRef.current;
+    cb.offset = null; // next sensor sample becomes "straight ahead"
+    cb.dragYaw = 0;
+    cb.dragPitch = 0;
+  };
+
+  // leaving the player always restores the screen
+  useEffect(
+    () => () => {
+      const cb = cbRef.current;
+      if (cb.on) {
+        cb.on = false;
+        cb.tracker?.stop();
+        void exitCardboardScreen();
+      }
+    },
+    []
+  );
+
+  // In the app the native side handles fullscreen + sensors, so no tap is needed
+  const autoStarted = useRef(false);
+  useEffect(() => {
+    if (autoCardboard && manifest && !autoStarted.current && (window as any).SplatterApp?.setCardboard) {
+      autoStarted.current = true;
+      void enterCardboard();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoCardboard, manifest]);
+
   const enterVr = async () => {
     try {
       const session = await requestVrSession(); // inside the click: a user gesture
@@ -487,8 +668,52 @@ export const VideoSplatPlayer: React.FC<{ scene: SceneRecord; onClose?: () => vo
   const allLoaded = total > 0 && loaded >= total;
 
   return (
-    <div className="video-player">
-      {onClose && (
+    <div ref={wrapRef} className={`video-player ${cardboard ? "cardboard-on" : ""}`}>
+      {cardboard && <div className="cardboard-divider" />}
+      {cardboard && cbUi && (
+        <div className="cardboard-ui">
+          <button type="button" onClick={() => void exitCardboard()} title="Leave Cardboard">
+            <X size={18} />
+          </button>
+          <button type="button" onClick={recenter} title="Recenter: look straight ahead">
+            <RotateCcw size={18} />
+          </button>
+          <button
+            type="button"
+            onClick={() => (cbRef.current.ipdScale = Math.max(0.25, cbRef.current.ipdScale / 1.5))}
+            title="Less 3D depth"
+          >
+            <Minus size={18} />
+          </button>
+          <span>3D</span>
+          <button
+            type="button"
+            onClick={() => (cbRef.current.ipdScale = Math.min(8, cbRef.current.ipdScale * 1.5))}
+            title="More 3D depth"
+          >
+            <Plus size={18} />
+          </button>
+          {!photo && (
+            <button type="button" onClick={togglePlay} title={playing ? "Pause" : "Play"}>
+              {playing ? <Pause size={18} /> : <Play size={18} />}
+            </button>
+          )}
+          {!headTrackingAvailable() && <small>No motion sensor here: drag to look around</small>}
+        </div>
+      )}
+      {autoCardboard && !cardboard && manifest && !(window as any).SplatterApp?.setCardboard && (
+        <div className="viewer-overlay-center">
+          <div className="empty-state-card">
+            <Glasses size={34} className="accent-icon" />
+            <h2>Cardboard VR</h2>
+            <p>Put the phone in a Cardboard-style viewer. Tap to start, then tap the screen any time for options.</p>
+            <button type="button" className="primary-btn" onClick={() => void enterCardboard()}>
+              Start Cardboard
+            </button>
+          </div>
+        </div>
+      )}
+      {onClose && !cardboard && (
         <button className="hud-close video-close" onClick={onClose} title="Close this video (show nothing)">
           ×
         </button>
@@ -498,7 +723,7 @@ export const VideoSplatPlayer: React.FC<{ scene: SceneRecord; onClose?: () => vo
       {!manifest && !error && (
         <div className="viewer-loading-pill">
           <Loader2 size={16} className="spin" />
-          <span>Loading 3D video...</span>
+          <span>{photo ? "Loading splat for Cardboard..." : "Loading 3D video..."}</span>
         </div>
       )}
       {manifest && !allLoaded && !error && (
@@ -518,7 +743,7 @@ export const VideoSplatPlayer: React.FC<{ scene: SceneRecord; onClose?: () => vo
         </div>
       )}
 
-      {manifest && (
+      {manifest && !cardboard && !photo && (
         <div className="video-controls">
           <button type="button" className="icon-btn" onClick={togglePlay} title={playing ? "Pause" : "Play"}>
             {playing ? <Pause size={16} /> : <Play size={16} />}
@@ -579,13 +804,22 @@ export const VideoSplatPlayer: React.FC<{ scene: SceneRecord; onClose?: () => vo
           >
             <Glasses size={15} />
           </button>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => void enterCardboard()}
+            disabled={!allLoaded}
+            title="Cardboard VR: side-by-side view for a phone headset, steered by the phone's motion"
+          >
+            <span className="cb-label">CB</span>
+          </button>
         </div>
       )}
-      <div className="video-hint">
+      {!cardboard && !photo && <div className="video-hint">
         {manifest?.static
           ? "Drag: look around (the scene is fused from every frame) · Right/Shift-drag: pan · Scroll: zoom"
           : "Drag: look around · Right/Shift-drag: pan · Scroll: zoom · Best within ~30° of the camera"}
-      </div>
+      </div>}
     </div>
   );
 };

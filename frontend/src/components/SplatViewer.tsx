@@ -29,6 +29,8 @@ interface SplatViewerProps {
   onEdit?: (scene: SceneRecord) => void;
   /** unload the splat (show nothing) */
   onClose?: () => void;
+  /** open the splat in phone Cardboard VR */
+  onCardboard?: (scene: SceneRecord) => void;
 }
 
 type UpAxisPreset = {
@@ -53,7 +55,7 @@ function matchUpIndex(up: [number, number, number] | undefined): number {
   return idx >= 0 ? idx : 0;
 }
 
-export const SplatViewer: React.FC<SplatViewerProps> = ({ scene, onCancel, onRetry, onEdit, onClose }) => {
+export const SplatViewer: React.FC<SplatViewerProps> = ({ scene, onCancel, onRetry, onEdit, onClose, onCardboard }) => {
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const mountRef = useRef<HTMLDivElement | null>(null);
   const viewerRef = useRef<any>(null);
@@ -539,6 +541,17 @@ export const SplatViewer: React.FC<SplatViewerProps> = ({ scene, onCancel, onRet
             >
               <Glasses size={15} />
               <span>VR</span>
+            </button>
+          )}
+
+          {scene.ply_url && onCardboard && (
+            <button
+              className="toolbar-btn"
+              onClick={() => onCardboard(scene)}
+              title="Cardboard VR: side-by-side view for a phone headset, steered by the phone's motion"
+            >
+              <Glasses size={15} />
+              <span>Cardboard</span>
             </button>
           )}
 
