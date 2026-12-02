@@ -152,6 +152,12 @@ export interface VideoSettings {
   density: "light" | "standard" | "dense";
   focal35mm: number;
   gpuIndex?: number;
+  /** "3d_video" = per-frame playback; "orbit" = orbit video -> one 3D scene */
+  mode?: "3d_video" | "orbit";
+  orbitFrames?: number;
+  iterations?: number;
+  trainRes?: number;
+  subjectOnly?: boolean;
 }
 
 function appendVideoSettings(form: FormData, v: VideoSettings): void {
@@ -162,6 +168,15 @@ function appendVideoSettings(form: FormData, v: VideoSettings): void {
   form.append("density", v.density);
   form.append("focal_35mm", String(v.focal35mm));
   if (v.gpuIndex !== undefined) form.append("gpu_index", String(v.gpuIndex));
+  if (v.mode) {
+    form.set("video_mode", v.mode);
+    if (v.mode === "orbit") {
+      if (v.orbitFrames) form.set("orbit_frames", String(v.orbitFrames));
+      if (v.iterations) form.set("iterations", String(v.iterations));
+      if (v.trainRes) form.set("train_res", String(v.trainRes));
+      if (v.subjectOnly !== undefined) form.set("subject_only", String(v.subjectOnly));
+    }
+  }
 }
 
 export async function generateVideoScene(file: File, v: VideoSettings): Promise<SceneRecord> {

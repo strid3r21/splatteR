@@ -1473,3 +1473,33 @@ a.toolbar-btn {
 .sidebar-resizer:active::after {
   background: var(--accent);
 }
+
+/* Two-way segmented switch (video kind) */
+.segmented {
+  display: flex;
+  gap: 0;
+  margin: 6px 0 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.segmented button {
+  flex: 1;
+  background: var(--bg-2);
+  color: var(--text-1, #9aa4b2);
+  border: none;
+  padding: 7px 10px;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.segmented button + button {
+  border-left: 1px solid var(--border-strong);
+}
+
+.segmented button.active {
+  background: rgba(56, 189, 248, 0.14);
+  color: var(--accent);
+  font-weight: 600;
+}

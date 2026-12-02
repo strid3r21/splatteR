@@ -776,13 +776,25 @@ async def generate_scene(
     )
 
 
+VIDEO_BACKENDS = {"3d_video": "sharp_video", "orbit": "video_orbit"}
+ORBIT_MAX_S = 30.0
+
+
 def _video_params(
-    fps: int, start_s: float, duration_s: float, density: str, focal_35mm: float, gpu_index: int
+    fps: int, start_s: float, duration_s: float, density: str, focal_35mm: float, gpu_index: int,
+    video_mode: str = "3d_video", orbit_frames: int = 48, iterations: int = 5000,
+    train_res: int = 960, subject_only: bool = True,
 ) -> dict[str, Any]:
+    orbit = video_mode == "orbit"
     return {
+        "video_mode": "orbit" if orbit else "3d_video",
+        "orbit_frames": max(16, min(96, int(orbit_frames))),
+        "iterations": max(1500, min(10000, int(iterations))),
+        "train_res": max(512, min(1280, int(train_res))),
+        "subject_only": bool(subject_only),
         "fps": max(1, min(30, int(fps))),
         "start_s": max(0.0, float(start_s)),
-        "duration_s": max(0.5, min(MAX_DURATION_S, float(duration_s))),
+        "duration_s": max(0.5, min(ORBIT_MAX_S if orbit else MAX_DURATION_S, float(duration_s))),
         "density": density if density in ("light", "standard", "dense") else "standard",
         "focal_35mm": max(10.0, min(200.0, float(focal_35mm))),
         "gpu_requested": gpu_index,
@@ -812,10 +824,12 @@ def _extract_thumbnail(video_path: Path, start_s: float, out_path: Path) -> None
 def _queue_video_scene(
     scene_id: str, video_path: Path, name: str, owner: str, params: dict[str, Any]
 ) -> SceneRecord:
+    backend_id = VIDEO_BACKENDS.get(params.get("video_mode", "3d_video"), "sharp_video")
+    _resolve_backend(backend_id)
     _extract_thumbnail(video_path, params["start_s"], video_path.parent / "input.jpg")
     # kind must be set before the job is queued: the worker loads the record once and
     # its later saves would otherwise drop it.
-    return _queue_scene(scene_id, video_path, "sharp_video", name, owner, params, kind="video")
+    return _queue_scene(scene_id, video_path, backend_id, name, owner, params, kind="video")
 
 
 @app.post("/api/scenes/generate-video", response_model=SceneRecord)
@@ -828,9 +842,13 @@ async def generate_video_scene(
     density: str = Form(default="standard"),
     focal_35mm: float = Form(default=28.0),
     gpu_index: int = Form(default=-1),
+    video_mode: str = Form(default="3d_video"),
+    orbit_frames: int = Form(default=48),
+    iterations: int = Form(default=5000),
+    train_res: int = Form(default=960),
+    subject_only: bool = Form(default=True),
     user: UserRecord = Depends(get_current_user),
 ) -> SceneRecord:
-    _resolve_backend("sharp_video")
     original_name = file.filename or "clip.mp4"
     ext = Path(original_name).suffix.lower()
     if ext not in VIDEO_EXTS:
@@ -850,7 +868,10 @@ async def generate_video_scene(
                         detail=f"Video exceeds maximum size of {settings.MAX_VIDEO_MB} MB.",
                     )
                 fh.write(chunk)
-        params = _video_params(fps, start_s, duration_s, density, focal_35mm, gpu_index)
+        params = _video_params(
+            fps, start_s, duration_s, density, focal_35mm, gpu_index,
+            video_mode, orbit_frames, iterations, train_res, subject_only,
+        )
         # ffmpeg thumbnail runs off the event loop
         return await asyncio.to_thread(
             _queue_video_scene,
@@ -890,6 +911,9 @@ async def retry_scene(
     duration_s: float = Form(default=MAX_DURATION_S),
     density: str = Form(default="standard"),
     focal_35mm: float = Form(default=28.0),
+    video_mode: str = Form(default=""),
+    orbit_frames: int = Form(default=48),
+    train_res: int = Form(default=960),
     user: UserRecord = Depends(get_current_user),
 ) -> SceneRecord:
     """Re-run a scene's input photo (and optionally its extra photos) as a NEW scene
@@ -899,11 +923,15 @@ async def retry_scene(
         src_video = _source_video_path(scene_id)
         if src_video is None:
             raise HTTPException(status_code=400, detail="Original video is missing.")
-        _resolve_backend("sharp_video")
+        mode = video_mode or ("orbit" if source.backend == "video_orbit" else "3d_video")
+        _resolve_backend(VIDEO_BACKENDS.get(mode, "sharp_video"))
         new_id = uuid.uuid4().hex[:12]
         video_path = storage.scene_dir(new_id) / src_video.name
         shutil.copy2(src_video, video_path)
-        params = _video_params(fps, start_s, duration_s, density, focal_35mm, gpu_index)
+        params = _video_params(
+            fps, start_s, duration_s, density, focal_35mm, gpu_index,
+            mode, orbit_frames, iterations, train_res, subject_only,
+        )
         params["retry_of"] = scene_id
         try:
             return await asyncio.to_thread(
@@ -1031,7 +1059,7 @@ def get_scene_debug_sheet(
     return FileResponse(path, media_type="image/jpeg")
 
 
-DIAG_DIRS = ("seva_frames", "masks", "parallax_views")
+DIAG_DIRS = ("seva_frames", "masks", "parallax_views", "orbit_frames")
 
 
 @app.get("/api/scenes/{scene_id}/log")
@@ -1063,7 +1091,7 @@ def get_scene_diagnostics(
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.writestr("scene.json", record.model_dump_json(indent=2))
-        for name in (JOB_LOG_NAME, "debug_views.jpg"):
+        for name in (JOB_LOG_NAME, "debug_views.jpg", "cameras.json"):
             if (scene_dir / name).is_file():
                 zf.write(scene_dir / name, name)
         image = storage.get_image_path(scene_id)

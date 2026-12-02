@@ -39,6 +39,11 @@ function describe(scene: SceneRecord): string {
   const bits: string[] = [];
   if (scene.backend === "sharp") {
     bits.push(p.extended_parallax ? `extended parallax (${p.parallax_strength ?? "standard"})` : "plain");
+  } else if (scene.backend === "video_orbit") {
+    if (p.orbit_frames) bits.push(`${p.orbit_frames} frames`);
+    if (p.iterations) bits.push(`${p.iterations} iters`);
+    if (p.train_res) bits.push(`${p.train_res}px`);
+    bits.push(p.subject_only ? "subject only" : "full scene");
   } else if (scene.backend === "flashworld") {
     bits.push(`±${{ subtle: 15, standard: 25, wide: 35 }[p.parallax_strength as string] ?? 25}°`);
   } else if (scene.backend === "seva_orbit") {

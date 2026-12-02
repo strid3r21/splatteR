@@ -31,7 +31,14 @@ export interface VideoOptions {
   durationS: number;
   density: VideoDensity;
   focal35mm: number;
+  mode: "3d_video" | "orbit";
+  orbitFrames: number;
+  iterations: number;
+  trainRes: number;
+  subjectOnly: boolean;
 }
+
+const ORBIT_MAX_S = 30;
 
 const VIDEO_EXT = /\.(mp4|mov|m4v|webm|mkv)$/i;
 const isVideoFile = (f: File) => f.type.startsWith("video/") || VIDEO_EXT.test(f.name);
@@ -129,6 +136,10 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
   const [videoDensity, setVideoDensity] = useState<VideoDensity>("standard");
   const [videoFocal, setVideoFocal] = useState(28);
   const [clipLength, setClipLength] = useState<number | null>(null);
+  const [videoKind, setVideoKind] = useState<"3d_video" | "orbit">("orbit");
+  const [orbitFrames, setOrbitFrames] = useState(48);
+  const [orbitIters, setOrbitIters] = useState(5000);
+  const [orbitRes, setOrbitRes] = useState(960);
 
   const retryExtraCount =
     retrySource && Array.isArray(retrySource.params?.extra_views)
@@ -188,6 +199,10 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
       setVideoStart(num(p.start_s, 0));
       setVideoDuration(num(p.duration_s, MAX_VIDEO_S));
       setVideoFocal(num(p.focal_35mm, 28));
+      setVideoKind(retrySource.backend === "video_orbit" ? "orbit" : "3d_video");
+      setOrbitFrames(num(p.orbit_frames, 48));
+      setOrbitIters(num(p.iterations, 5000));
+      setOrbitRes(num(p.train_res, 960));
       if (p.density === "light" || p.density === "standard" || p.density === "dense") {
         setVideoDensity(p.density);
       }
@@ -235,7 +250,7 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
     setFile(picked);
     if (isVideoFile(picked)) {
       setVideoStart(0);
-      setVideoDuration(MAX_VIDEO_S);
+      setVideoDuration(videoKind === "orbit" ? ORBIT_MAX_S : MAX_VIDEO_S);
       setClipLength(null);
     }
     const stem = picked.name.replace(/\.[^.]+$/, "");
@@ -252,7 +267,7 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
   };
 
   const activeBackendObj = backends.find((b) =>
-    videoMode ? b.input_type === "video" : b.id === selectedBackend
+    videoMode ? b.id === (videoKind === "orbit" ? "video_orbit" : "sharp_video") : b.id === selectedBackend
   );
   const canGenerate = Boolean(
     (file || isRetry) && activeBackendObj?.available && !isSubmitting
@@ -273,6 +288,11 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
         durationS: videoDuration,
         density: videoDensity,
         focal35mm: videoFocal,
+        mode: videoKind,
+        orbitFrames,
+        iterations: orbitIters,
+        trainRes: orbitRes,
+        subjectOnly,
       },
       file,
       extraImages: extraImages.slice(0, maxNewExtras),
@@ -353,7 +373,9 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
                   const d = e.currentTarget.duration;
                   if (Number.isFinite(d) && d > 0) {
                     setClipLength(d);
-                    setVideoDuration(Math.min(MAX_VIDEO_S, Math.max(0.5, d)));
+                    setVideoDuration(
+                      Math.min(videoKind === "orbit" ? ORBIT_MAX_S : MAX_VIDEO_S, Math.max(0.5, d))
+                    );
                   }
                 }}
               />
@@ -462,7 +484,103 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
 
       {videoMode ? (
         <div className="extra-options" style={{ marginTop: 14 }}>
-          <div className="section-label">2. 3D Video</div>
+          <div className="section-label">2. What is this video?</div>
+          <div className="segmented">
+            <button
+              type="button"
+              className={videoKind === "orbit" ? "active" : ""}
+              onClick={() => {
+                setVideoKind("orbit");
+                if (clipLength) setVideoDuration(Math.min(ORBIT_MAX_S, clipLength));
+              }}
+            >
+              Orbit → 3D scene
+            </button>
+            <button
+              type="button"
+              className={videoKind === "3d_video" ? "active" : ""}
+              onClick={() => {
+                setVideoKind("3d_video");
+                setVideoDuration((d) => Math.min(MAX_VIDEO_S, d));
+              }}
+            >
+              3D video playback
+            </button>
+          </div>
+          {videoKind === "orbit" ? (
+            <>
+              <p className="field-hint">
+                A video circling a person, object or scene that stays still. splatteR recovers
+                every frame's camera (VGGT) and trains one high-resolution splat you can orbit.
+                Tip for MiniMax H3 FL2VA: use the photo as both the first and last frame and
+                prompt something like “the camera slowly orbits 360° around them, everyone
+                frozen completely still, no movement”.
+              </p>
+              <div className="field-row">
+                <div className="field-group" style={{ flex: 1 }}>
+                  <label htmlFor="orbit-frames">Frames to use</label>
+                  <select id="orbit-frames" value={orbitFrames} onChange={(e) => setOrbitFrames(Number(e.target.value))}>
+                    <option value={32}>32 · faster</option>
+                    <option value={48}>48 · balanced</option>
+                    <option value={64}>64</option>
+                    <option value={96}>96 · most detail</option>
+                  </select>
+                </div>
+                <div className="field-group" style={{ flex: 1 }}>
+                  <label htmlFor="orbit-iters">Training</label>
+                  <select id="orbit-iters" value={orbitIters} onChange={(e) => setOrbitIters(Number(e.target.value))}>
+                    <option value={3000}>3000 steps</option>
+                    <option value={5000}>5000 steps</option>
+                    <option value={8000}>8000 steps</option>
+                  </select>
+                </div>
+                <div className="field-group" style={{ flex: 1 }}>
+                  <label htmlFor="orbit-res">Resolution</label>
+                  <select id="orbit-res" value={orbitRes} onChange={(e) => setOrbitRes(Number(e.target.value))}>
+                    <option value={768}>768 px</option>
+                    <option value={960}>960 px</option>
+                    <option value={1280}>1280 px</option>
+                  </select>
+                </div>
+              </div>
+              <div className="field-row">
+                <div className="field-group" style={{ flex: 1 }}>
+                  <label htmlFor="orbit-start">Start (s)</label>
+                  <input
+                    id="orbit-start"
+                    type="number"
+                    min={0}
+                    step={0.1}
+                    value={videoStart}
+                    onChange={(e) => setVideoStart(Math.max(0, Number(e.target.value) || 0))}
+                  />
+                </div>
+                <div className="field-group" style={{ flex: 1 }}>
+                  <label htmlFor="orbit-duration">Length (s, max {ORBIT_MAX_S})</label>
+                  <input
+                    id="orbit-duration"
+                    type="number"
+                    min={1}
+                    max={ORBIT_MAX_S}
+                    step={0.5}
+                    value={videoDuration}
+                    onChange={(e) =>
+                      setVideoDuration(Math.min(ORBIT_MAX_S, Math.max(1, Number(e.target.value) || 1)))
+                    }
+                  />
+                </div>
+              </div>
+              <label className="check-row">
+                <input type="checkbox" checked={subjectOnly} onChange={(e) => setSubjectOnly(e.target.checked)} />
+                <span>Subject only (cut out the background)</span>
+              </label>
+              {clipLength !== null && <div className="field-hint">Clip is {clipLength.toFixed(1)}s.</div>}
+              {!activeBackendObj?.available && activeBackendObj?.reason && (
+                <div className="backend-reason">{activeBackendObj.reason}</div>
+              )}
+            </>
+          ) : (
+          <>
           <p className="field-hint">
             Every frame becomes a 3D splat (Apple SHARP). Look around within ~30° of the
             original camera; the back of the subject is not reconstructed.
@@ -537,6 +655,8 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
           </div>
           {!activeBackendObj?.available && activeBackendObj?.reason && (
             <div className="backend-reason">{activeBackendObj.reason}</div>
+          )}
+          </>
           )}
         </div>
       ) : (

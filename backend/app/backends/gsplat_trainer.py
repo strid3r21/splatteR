@@ -258,6 +258,7 @@ def train_gsplat_from_orbit(
     init_sharp_ply: Path | None = None,
     anchor_views: list[int] | None = None,
     alpha_masks: list[np.ndarray] | None = None,
+    init_points: tuple[np.ndarray, np.ndarray] | None = None,
     bg_rgb: tuple[float, float, float] = (0.5, 0.5, 0.5),
 ) -> float:
     """Optimize a unified 3D Gaussian Splat .ply from posed orbit frames via gsplat.
@@ -365,6 +366,15 @@ def train_gsplat_from_orbit(
         if init_sharp_ply is not None and init_sharp_ply.exists()
         else None
     )
+
+    if init_points is not None and len(init_points[0]) >= 500:
+        # Caller-supplied cloud already in the training world frame (e.g. VGGT points)
+        ip, ic = init_points
+        if len(ip) > 120_000:
+            sel = rng.choice(len(ip), 120_000, replace=False)
+            ip, ic = ip[sel], ic[sel]
+        sharp_init = (ip.astype(np.float32), np.clip(ic, 0.02, 0.98).astype(np.float32))
+        logger.info("Initialised gsplat with %d supplied 3D points", len(ip))
 
     hull_pts: np.ndarray | None = None
     if subject_mode:
