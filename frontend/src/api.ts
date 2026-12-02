@@ -237,3 +237,33 @@ export async function deleteScene(sceneId: string): Promise<void> {
   });
   if (!res.ok) throw new Error(await parseError(res));
 }
+
+export interface EditLayerPayload {
+  scene_id: string;
+  /** base64 packed bitmask of erased .ply rows */
+  removed: string | null;
+  /** row-major 4x4 placement */
+  matrix: number[] | null;
+  gain: [number, number, number] | null;
+}
+
+/** Save the splat editor's result: in place (one scene, original kept) or as a new scene. */
+export async function saveSplatEdit(
+  layers: EditLayerPayload[],
+  mode: "overwrite" | "new",
+  name?: string
+): Promise<SceneRecord> {
+  const res = await fetch("/api/scenes/edit", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ layers, mode, name }),
+  });
+  if (!res.ok) throw new Error(await parseError(res));
+  return res.json();
+}
+
+export async function revertSplatEdits(sceneId: string): Promise<SceneRecord> {
+  const res = await fetch(`/api/scenes/${encodeURIComponent(sceneId)}/revert-edits`, { method: "POST" });
+  if (!res.ok) throw new Error(await parseError(res));
+  return res.json();
+}

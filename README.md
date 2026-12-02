@@ -12,6 +12,15 @@ A Dockerized Web GUI for turning images into interactive **3D Gaussian Splats** 
     - **3D video options** *(all on by default)*: **fill behind people from other frames** — with a (nearly) fixed camera, the moving subject is cut out of every frame (BiRefNet), a clean background plate is built from what each frame shows behind them and splatted once, and each frame keeps only its subject on top (skipped automatically for moving cameras); **clean depth edges** — SHARP's stretched "rubber sheet" splats are removed per frame; **steady depth** — Video Depth Anything (Large, CC-BY-NC weights, ~1.5 GB first download) gives temporally consistent depth for the clip and each frame is pulled towards it to cut shimmer.
   - **Orbit Video → 3D Scene** — upload a video that circles a still person, object or scene (e.g. made with an image-to-video model such as MiniMax H3 FL2VA using the photo as both first and last frame and a "camera slowly orbits 360° around them, everything frozen" prompt). splatteR samples 32–96 frames, recovers every frame's camera and a dense point cloud with VGGT, optionally cuts out the subject, and trains a gsplat splat at up to 1280 px. Choose it under *What is this video?* after dropping in a clip (up to 30 s).
   - **3D Video** — Drop in a clip (up to 10 s): every frame becomes an Apple SHARP splat, packed into a compact streaming format (~16 bytes/splat) and played back in a built-in WebGL2 player. You can look around within ~30° of the original camera while it plays. About 1 s per frame on an RTX 4070 SUPER (~4–5 min for 10 s at 24 fps).
+- **Scan with your phone camera:** **Scan with camera** (under the image drop zone) opens the rear camera in the page. Choose *Object / person* (background cut away) or *Room / place*, walk slowly around it for 15–30 s, and the recording goes straight into the Orbit Video → 3D Scene pipeline. Live camera access needs HTTPS (same options as VR below); over plain HTTP the button opens the phone's own camera app instead.
+- **Splat editor** (**Edit** in the viewer toolbar):
+  - **Erase brush**: *Surface* removes only the front-most layer under the brush; *Through* removes everything under it.
+  - **Box**: drag to erase inside the box; Shift+drag to keep only what's inside.
+  - **Clean strays**: removes floating specks and near-invisible splats.
+  - **Undo/redo** for all of the above.
+  - **Add splat** puts other photo splats into the scene, for example a character into an environment. Move them by dragging (Shift+drag turns, scroll resizes), use **Place** to stand one on a clicked floor point, and adjust size, turn, tilt, brightness and warmth.
+  - **Save** replaces the scene's splat. The generated original is kept, and **Revert to original** restores it. **Save as copy** and combined scenes become new gallery entries; combined ones show as *Combined splat*.
+  - Edits show live while you work. Right-drag orbits while a tool is active.
 - **Multi-GPU Selector:** Automatically shows a **Target GPU** selector (`GPU 0` / `GPU 1`) when multiple GPUs are exposed to the container (e.g. dual RTX 3090 Unraid server).
 - **Date stamps & text overlays** (needs the Vision-LLM): detected camera date stamps can be removed (painted out, the default), floated in front of the scene, left as they are, or decided per overlay by the VLM.
 - **Gallery:** the sidebar lists the 5 most recent runs; **All** opens a searchable gallery (name, ID, method, prompt) with photo/video, method, status and favourites filters, sorting, inline rename, compare, retry, logs, download and (bulk) delete. Scenes from retired methods (SEVA, Quick Preview) stay viewable; retrying them uses Apple SHARP.
@@ -24,7 +33,7 @@ A Dockerized Web GUI for turning images into interactive **3D Gaussian Splats** 
 
 Open splatteR in the **Meta Quest Browser** and press **VR** in the viewer toolbar (scenes) or the glasses button in the 3D video player. You start at the original camera position, at real-world scale for SHARP scenes and videos. In the video player the controller trigger plays/pauses.
 
-WebXR only works on a **secure (HTTPS) origin**, so plain `http://<unraid-ip>:7077` won't offer VR. Easy options:
+WebXR (and live camera scanning) only works on a **secure (HTTPS) origin**, so plain `http://<unraid-ip>:7077` won't offer VR. Easy options:
 - **Tailscale:** with the Tailscale plugin on Unraid, run `tailscale serve --bg --https=443 http://localhost:7077` and open `https://<server>.<tailnet>.ts.net` on the Quest (with Tailscale on the headset).
 - **Reverse proxy:** Nginx Proxy Manager / SWAG with a domain and a Let's Encrypt certificate in front of port 7077.
 

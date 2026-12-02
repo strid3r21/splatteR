@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -1112,6 +1113,14 @@ def get_scene_video_file(
     return FileResponse(path, media_type=media, headers={"Cache-Control": "private, max-age=86400"})
 
 
+@app.get("/api/scenes/{scene_id}/rev/{rev}/splat.ply")
+def get_scene_ply_rev(
+    scene_id: str, rev: str, user: UserRecord = Depends(get_current_user)
+) -> FileResponse:
+    """Same file; the revision in the path changes whenever the splat is edited."""
+    return get_scene_ply(scene_id, user)
+
+
 @app.get("/api/scenes/{scene_id}/splat.ply")
 def get_scene_ply(
     scene_id: str, user: UserRecord = Depends(get_current_user)
@@ -1152,6 +1161,123 @@ def update_scene(
     if record is None:
         raise HTTPException(status_code=404, detail="Scene not found")
     return record
+
+
+class EditLayer(BaseModel):
+    scene_id: str
+    removed: str | None = None  # base64 packed bitmask of erased .ply rows
+    matrix: list[float] | None = None  # 16 values, row-major 4x4 placement
+    gain: list[float] | None = None  # RGB multiplier
+
+
+class EditRequest(BaseModel):
+    layers: list[EditLayer]
+    mode: str = "new"  # "overwrite" (single scene, original kept) | "new"
+    name: str | None = None
+
+
+def _bump_ply_url(record: SceneRecord) -> None:
+    """New URL after the .ply changed, so browsers don't show a cached copy."""
+    rev = int(time.time() * 1000)
+    record.ply_url = f"/api/scenes/{record.id}/rev/{rev}/splat.ply"
+
+
+@app.post("/api/scenes/edit", response_model=SceneRecord)
+def save_splat_edit(body: EditRequest, user: UserRecord = Depends(get_current_user)) -> SceneRecord:
+    """Save the splat editor's result: erased splats and/or several placed splats."""
+    from . import splat_edit
+
+    if not body.layers or len(body.layers) > 8:
+        raise HTTPException(status_code=400, detail="Send 1-8 layers.")
+    if body.mode not in ("overwrite", "new"):
+        raise HTTPException(status_code=400, detail="mode must be 'overwrite' or 'new'.")
+    records: list[SceneRecord] = []
+    edits: list[splat_edit.LayerEdit] = []
+    for layer in body.layers:
+        rec = _get_owned_scene(layer.scene_id, user)
+        ply = storage.get_ply_path(rec.id)
+        if rec.status != "completed" or ply is None:
+            raise HTTPException(status_code=400, detail=f"Scene {rec.id} has no finished splat.")
+        m = np.eye(4) if layer.matrix is None else np.asarray(layer.matrix, dtype=np.float64)
+        g = np.ones(3) if layer.gain is None else np.asarray(layer.gain, dtype=np.float64)
+        if m.size != 16 or g.size != 3 or not (np.all(np.isfinite(m)) and np.all(np.isfinite(g))):
+            raise HTTPException(status_code=400, detail="Bad layer placement or colour.")
+        records.append(rec)
+        edits.append(splat_edit.LayerEdit(ply, layer.removed, m.reshape(4, 4), np.clip(g, 0.05, 5.0)))
+
+    base = records[0]
+    if body.mode == "overwrite":
+        if len(edits) != 1:
+            raise HTTPException(status_code=400, detail="Combined splats are saved as a new scene.")
+        scene_dir = storage.scene_dir(base.id)
+        original = scene_dir / "scene.original.ply"
+        if not original.exists():
+            shutil.copy2(edits[0].ply_path, original)  # first edit: keep the generated splat
+        try:
+            count = splat_edit.compose(edits, scene_dir / "scene.ply")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        base.params = {**base.params, "edited": True, "splat_count": count}
+        base.ply_size_bytes = (scene_dir / "scene.ply").stat().st_size
+        _bump_ply_url(base)
+        storage.save(base)
+        return storage.get(base.id) or base
+
+    scene_id = uuid.uuid4().hex[:12]
+    scene_dir = storage.scene_dir(scene_id)
+    try:
+        count = splat_edit.compose(edits, scene_dir / "scene.ply")
+    except ValueError as exc:
+        shutil.rmtree(scene_dir, ignore_errors=True)
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    image = storage.get_image_path(base.id)
+    if image is not None:
+        shutil.copy2(image, scene_dir / image.name)  # thumbnail
+    combined = len(records) > 1
+    now = datetime.now(timezone.utc)
+    default_name = (
+        f"{base.name} + {records[1].name}" + (f" +{len(records) - 2}" if len(records) > 2 else "")
+        if combined
+        else f"{base.name} (edited)"
+    )
+    record = SceneRecord(
+        id=scene_id,
+        name=(body.name or "").strip()[:120] or default_name[:120],
+        owner=user.username,
+        backend="composite" if combined else base.backend,
+        status="completed",
+        created_at=now,
+        completed_at=now,
+        duration_seconds=0.0,
+        image_url=f"/api/scenes/{scene_id}/image" if image is not None else None,
+        ply_url=f"/api/scenes/{scene_id}/splat.ply",
+        ply_size_bytes=(scene_dir / "scene.ply").stat().st_size,
+        camera=base.camera,
+        params={
+            **({} if combined else base.params),
+            "edited": True,
+            "edited_from": [r.id for r in records],
+            "splat_count": count,
+        },
+    )
+    storage.save(record)
+    return record
+
+
+@app.post("/api/scenes/{scene_id}/revert-edits", response_model=SceneRecord)
+def revert_splat_edits(scene_id: str, user: UserRecord = Depends(get_current_user)) -> SceneRecord:
+    """Put back the splat as generated, before any in-place edits."""
+    record = _get_owned_scene(scene_id, user)
+    scene_dir = storage.scene_dir(scene_id)
+    original = scene_dir / "scene.original.ply"
+    if not original.exists():
+        raise HTTPException(status_code=400, detail="This scene has no saved original to go back to.")
+    original.replace(scene_dir / "scene.ply")
+    record.params = {k: v for k, v in record.params.items() if k not in ("edited", "splat_count")}
+    record.ply_size_bytes = (scene_dir / "scene.ply").stat().st_size
+    _bump_ply_url(record)
+    storage.save(record)
+    return storage.get(scene_id) or record
 
 
 @app.delete("/api/scenes/{scene_id}")

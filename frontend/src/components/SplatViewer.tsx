@@ -4,6 +4,7 @@ import {
   Box,
   Compass,
   Download,
+  Eraser,
   FileText,
   Glasses,
   Image as ImageIcon,
@@ -24,6 +25,8 @@ interface SplatViewerProps {
   scene: SceneRecord | null;
   onCancel?: (sceneId: string) => void;
   onRetry?: (scene: SceneRecord) => void;
+  /** open the splat editor (erase / combine) */
+  onEdit?: (scene: SceneRecord) => void;
 }
 
 type UpAxisPreset = {
@@ -48,7 +51,7 @@ function matchUpIndex(up: [number, number, number] | undefined): number {
   return idx >= 0 ? idx : 0;
 }
 
-export const SplatViewer: React.FC<SplatViewerProps> = ({ scene, onCancel, onRetry }) => {
+export const SplatViewer: React.FC<SplatViewerProps> = ({ scene, onCancel, onRetry, onEdit }) => {
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const mountRef = useRef<HTMLDivElement | null>(null);
   const viewerRef = useRef<any>(null);
@@ -402,7 +405,7 @@ export const SplatViewer: React.FC<SplatViewerProps> = ({ scene, onCancel, onRet
       {scene && (scene.orbit_url || scene.image_url) && showSourceImage && (
         <div className="source-pip">
           <div className="source-pip-header">
-            <span>{scene.orbit_url ? (scene.backend === "seva_orbit" ? "SEVA 360° Orbit" : "Orbit video") : "Source Image"}</span>
+            <span>{scene.orbit_url ? "Orbit video" : "Source Image"}</span>
             <button
               className="icon-btn-xs"
               onClick={() => setShowSourceImage(false)}
@@ -464,6 +467,17 @@ export const SplatViewer: React.FC<SplatViewerProps> = ({ scene, onCancel, onRet
             >
               <ImageIcon size={15} />
               <span>Source</span>
+            </button>
+          )}
+
+          {scene.ply_url && onEdit && (
+            <button
+              className="toolbar-btn"
+              onClick={() => onEdit(scene)}
+              title="Edit: erase background, clean up strays, add other splats into this scene"
+            >
+              <Eraser size={15} />
+              <span>Edit</span>
             </button>
           )}
 

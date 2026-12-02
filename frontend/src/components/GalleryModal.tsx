@@ -100,6 +100,7 @@ export const GalleryModal: React.FC<GalleryModalProps> = ({
 
   const RETIRED: Record<string, string> = {
     imported: "Imported .ply",
+    composite: "Combined splat",
     seva_orbit: "SEVA 360° (retired)",
     demo: "Quick Preview (retired)",
     trellis: "TRELLIS (retired)",

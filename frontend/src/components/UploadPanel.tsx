@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
+  Camera,
   CheckCircle2,
   Cpu,
   Loader2,
@@ -9,6 +10,7 @@ import {
   Upload,
   X,
 } from "lucide-react";
+import { CameraScan, cameraScanSupported, SCAN_MAX_S } from "./CameraScan";
 import type { BackendInfo, GpuInfo, SceneRecord, VlmStatus } from "../types";
 
 export type VideoDensity = "light" | "standard" | "dense" | "custom";
@@ -90,6 +92,8 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
   isSubmitting,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const captureInputRef = useRef<HTMLInputElement | null>(null);
+  const [scanning, setScanning] = useState(false);
 
   const [file, setFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
@@ -195,6 +199,25 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
     }
     const stem = picked.name.replace(/\.[^.]+$/, "");
     setSceneName(stem);
+  };
+
+  /** A walk-around recording from the phone camera -> orbit video -> one 3D scene. */
+  const handleScan = (picked: File, seconds: number | null, target: "subject" | "place") => {
+    setScanning(false);
+    handleFilePick(picked);
+    setVideoKind("orbit");
+    setSubjectOnly(target === "subject");
+    setVideoStart(0);
+    if (seconds) {
+      setClipLength(seconds);
+      setVideoDuration(Math.min(ORBIT_MAX_S, Math.max(0.5, seconds)));
+    }
+    setSceneName(target === "subject" ? "object-scan" : "room-scan");
+  };
+
+  const startScan = () => {
+    if (cameraScanSupported()) setScanning(true);
+    else captureInputRef.current?.click(); // plain HTTP: the phone's own camera app
   };
 
   const handleDrop = (e: React.DragEvent) => {
@@ -329,6 +352,29 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
           </div>
         )}
       </div>
+
+      <input
+        ref={captureInputRef}
+        type="file"
+        accept="video/*"
+        capture="environment"
+        hidden
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) handleScan(f, null, "subject");
+          e.target.value = "";
+        }}
+      />
+      <button
+        type="button"
+        className="secondary-btn scan-launch"
+        onClick={startScan}
+        title={`Record a ${SCAN_MAX_S}-second walk-around with your camera and turn it into a 3D scene`}
+      >
+        <Camera size={14} />
+        <span>Scan with camera</span>
+      </button>
+      {scanning && <CameraScan onClose={() => setScanning(false)} onCaptured={(f, s, t) => handleScan(f, s, t)} />}
 
       <div className="field-group">
         <label htmlFor="scene-name">Scene Name</label>

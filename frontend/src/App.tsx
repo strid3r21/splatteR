@@ -28,6 +28,7 @@ import { AdminUsersModal } from "./components/AdminUsersModal";
 import { GalleryPanel } from "./components/GalleryPanel";
 import { LoginScreen } from "./components/LoginScreen";
 import { SplatViewer } from "./components/SplatViewer";
+import { SplatEditor } from "./components/SplatEditor";
 import { CompareViewer } from "./components/CompareViewer";
 import { SystemMonitor } from "./components/SystemMonitor";
 import { GalleryModal } from "./components/GalleryModal";
@@ -97,6 +98,8 @@ export const App: React.FC = () => {
     });
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [retrySource, setRetrySource] = useState<SceneRecord | null>(null);
+  // Scene open in the splat editor (erase / combine), if any
+  const [editingId, setEditingId] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   // Phones: the sidebar becomes a slide-over drawer above the viewer
   const MOBILE_QUERY = "(max-width: 768px)";
@@ -316,6 +319,7 @@ export const App: React.FC = () => {
   }
 
   const selectedScene = scenes.find((s) => s.id === selectedSceneId) ?? null;
+  const editingScene = scenes.find((s) => s.id === editingId && s.status === "completed" && s.ply_url) ?? null;
   const comparePair = compareIds
     .map((id) => scenes.find((s) => s.id === id))
     .filter((s): s is SceneRecord => Boolean(s && s.status === "completed" && s.ply_url));
@@ -436,6 +440,7 @@ export const App: React.FC = () => {
               onSelect={(s) => {
                 setSelectedSceneId(s.id);
                 if (compareScenes) setCompareIds([]); // picking a scene leaves compare view
+                setEditingId(null);
                 closeDrawerOnMobile();
               }}
               onDelete={(id) => void handleDelete(id)}
@@ -463,7 +468,21 @@ export const App: React.FC = () => {
         )}
 
         <main className="viewport-area">
-          {compareScenes ? (
+          {editingScene ? (
+            <SplatEditor
+              key={`${editingScene.id}:${editingScene.ply_url}`}
+              scene={editingScene}
+              scenes={scenes}
+              onClose={() => setEditingId(null)}
+              onSaved={(rec, replacedId) => {
+                setScenes((prev) =>
+                  replacedId ? prev.map((s) => (s.id === rec.id ? rec : s)) : [rec, ...prev]
+                );
+                setSelectedSceneId(rec.id);
+                setEditingId(null);
+              }}
+            />
+          ) : compareScenes ? (
             <CompareViewer scenes={compareScenes} onClose={() => setCompareIds([])} />
           ) : selectedScene?.kind === "video" &&
           selectedScene.status === "completed" &&
@@ -474,6 +493,10 @@ export const App: React.FC = () => {
               scene={selectedScene}
               onCancel={(id) => void handleCancel(id)}
               onRetry={handleStartRetry}
+              onEdit={(s) => {
+                setEditingId(s.id);
+                closeDrawerOnMobile();
+              }}
             />
           )}
         </main>
@@ -492,6 +515,7 @@ export const App: React.FC = () => {
             setSelectedSceneId(s.id);
             if (compareScenes) setCompareIds([]);
             setShowGallery(false);
+            setEditingId(null);
             closeDrawerOnMobile();
           }}
           onToggleCompare={(s) => {
