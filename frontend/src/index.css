@@ -606,6 +606,37 @@ body,
   gap: 3px;
 }
 
+.status-cancel {
+  color: var(--text-2);
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.retry-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-bottom: 8px;
+  padding: 7px 8px;
+  border: 1px solid var(--accent);
+  border-radius: 7px;
+  background: var(--bg-1);
+  color: var(--text-1);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.retry-banner > svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--accent);
+}
+
+.retry-banner > span {
+  flex: 1;
+}
+
 .gallery-actions {
   display: flex;
   align-items: center;

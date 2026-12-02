@@ -50,7 +50,7 @@ export interface SceneRecord {
   name: string;
   owner: string;
   backend: string;
-  status: "queued" | "running" | "completed" | "failed";
+  status: "queued" | "running" | "completed" | "failed" | "cancelled";
   progress?: number;
   stage?: string | null;
   created_at: string;

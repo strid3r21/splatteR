@@ -1,12 +1,22 @@
 import React, { useEffect, useRef, useState } from "react";
-import { CheckCircle2, Cpu, Loader2, Sparkles, Upload, AlertCircle } from "lucide-react";
-import type { BackendInfo, GpuInfo, VlmStatus } from "../types";
+import {
+  AlertCircle,
+  CheckCircle2,
+  Cpu,
+  Loader2,
+  RotateCcw,
+  Sparkles,
+  Upload,
+  X,
+} from "lucide-react";
+import type { BackendInfo, GpuInfo, SceneRecord, VlmStatus } from "../types";
 
 const MAX_EXTRA_PHOTOS = 7;
 
 export interface GenerateOptions {
-  file: File;
+  file: File | null;
   extraImages: File[];
+  keepExtraViews: boolean;
   name: string;
   prompt: string;
   seed: number;
@@ -28,8 +38,14 @@ interface UploadPanelProps {
   selectedBackend: string;
   onSelectBackend: (id: string) => void;
   onGenerate: (opts: GenerateOptions) => Promise<void>;
+  onRetry: (sourceId: string, opts: GenerateOptions) => Promise<void>;
+  retrySource: SceneRecord | null;
+  onClearRetry: () => void;
   isSubmitting: boolean;
 }
+
+const num = (v: unknown, fallback: number): number =>
+  typeof v === "number" && Number.isFinite(v) ? v : fallback;
 
 export const UploadPanel: React.FC<UploadPanelProps> = ({
   backends,
@@ -38,6 +54,9 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
   selectedBackend,
   onSelectBackend,
   onGenerate,
+  onRetry,
+  retrySource,
+  onClearRetry,
   isSubmitting,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -59,6 +78,40 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
   const [floatOverlays, setFloatOverlays] = useState(true);
   const [vlmCritique, setVlmCritique] = useState(true);
   const [dragOver, setDragOver] = useState(false);
+  const [keepExtraViews, setKeepExtraViews] = useState(true);
+
+  const retryExtraCount =
+    retrySource && Array.isArray(retrySource.params?.extra_views)
+      ? (retrySource.params.extra_views as unknown[]).length
+      : 0;
+  const isRetry = Boolean(retrySource && !file);
+  const keptExtras = isRetry && keepExtraViews ? retryExtraCount : 0;
+  const maxNewExtras = Math.max(0, MAX_EXTRA_PHOTOS - keptExtras);
+
+  // Load a scene's settings into the form when "Retry" is clicked
+  useEffect(() => {
+    if (!retrySource) return;
+    const p = retrySource.params ?? {};
+    setFile(null);
+    setExtraImages([]);
+    setKeepExtraViews(true);
+    setSceneName(retrySource.name);
+    setPrompt(typeof p.prompt === "string" ? p.prompt : "");
+    setSeed(num(p.seed, 23));
+    setNumFrames(num(p.num_frames, 21));
+    setOrbitRings(num(p.orbit_rings, 2));
+    setSevaSteps(num(p.seva_steps, 30));
+    setIterations(num(p.iterations, 3000));
+    setGpuIndex(num(p.gpu_index, 0));
+    if (typeof p.use_vlm === "boolean") setUseVlm(p.use_vlm);
+    if (typeof p.vlm_model === "string" && p.vlm_model) setVlmModel(p.vlm_model);
+    if (typeof p.float_overlays === "boolean") setFloatOverlays(p.float_overlays);
+    if (typeof p.vlm_critique === "boolean") setVlmCritique(p.vlm_critique);
+    if (backends.some((b) => b.id === retrySource.backend)) {
+      onSelectBackend(retrySource.backend);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [retrySource?.id]);
 
   useEffect(() => {
     if (vlm?.configured) {
@@ -82,6 +135,7 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
 
   const handleFilePick = (picked: File | undefined | null) => {
     if (!picked) return;
+    if (retrySource) onClearRetry(); // a new photo means a fresh scene, not a retry
     setFile(picked);
     const stem = picked.name.replace(/\.[^.]+$/, "");
     setSceneName(stem);
@@ -97,14 +151,17 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
   };
 
   const activeBackendObj = backends.find((b) => b.id === selectedBackend);
-  const canGenerate = Boolean(file && activeBackendObj?.available && !isSubmitting);
+  const canGenerate = Boolean(
+    (file || isRetry) && activeBackendObj?.available && !isSubmitting
+  );
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!file || !canGenerate) return;
-    await onGenerate({
+    if (!canGenerate) return;
+    const opts: GenerateOptions = {
       file,
-      extraImages,
+      extraImages: extraImages.slice(0, maxNewExtras),
+      keepExtraViews,
       name: sceneName.trim(),
       prompt: prompt.trim(),
       seed,
@@ -117,15 +174,35 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
       vlmModel: vlmModel.trim(),
       floatOverlays,
       vlmCritique,
-    });
+    };
+    if (isRetry && retrySource) {
+      await onRetry(retrySource.id, opts);
+    } else {
+      await onGenerate(opts);
+    }
   };
+
+  const shownPreview = previewUrl ?? (isRetry ? retrySource?.image_url ?? null : null);
 
   return (
     <form className="panel-section" onSubmit={handleSubmit}>
       <div className="section-label">1. Input Image</div>
 
+      {isRetry && retrySource && (
+        <div className="retry-banner">
+          <RotateCcw size={13} />
+          <span>
+            Retrying <strong>{retrySource.name}</strong> with its photo. Change any settings
+            below; the original scene is kept.
+          </span>
+          <button type="button" className="icon-btn" title="Cancel retry" onClick={onClearRetry}>
+            <X size={13} />
+          </button>
+        </div>
+      )}
+
       <div
-        className={`dropzone ${dragOver ? "drag-over" : ""} ${previewUrl ? "has-preview" : ""}`}
+        className={`dropzone ${dragOver ? "drag-over" : ""} ${shownPreview ? "has-preview" : ""}`}
         onClick={() => fileInputRef.current?.click()}
         onDragOver={(e) => {
           e.preventDefault();
@@ -142,10 +219,12 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
           onChange={(e) => handleFilePick(e.target.files?.[0])}
         />
 
-        {previewUrl ? (
+        {shownPreview ? (
           <div className="dropzone-preview">
-            <img src={previewUrl} alt="Selected preview" />
-            <div className="dropzone-preview-overlay">Click or drop to replace</div>
+            <img src={shownPreview} alt="Selected preview" />
+            <div className="dropzone-preview-overlay">
+              {isRetry ? "Drop a new image to start a fresh scene" : "Click or drop to replace"}
+            </div>
           </div>
         ) : (
           <div className="dropzone-empty">
@@ -170,7 +249,7 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
       <details className="context-accordion">
         <summary>
           Extra Views &amp; Context{" "}
-          {(extraImages.length > 0 || prompt.trim()) && (
+          {(extraImages.length > 0 || keptExtras > 0 || prompt.trim()) && (
             <span className="mini-tag">Active</span>
           )}
         </summary>
@@ -189,14 +268,27 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
             hidden
             onChange={(e) => {
               const picked = Array.from(e.target.files ?? []);
-              setExtraImages((prev) => [...prev, ...picked].slice(0, MAX_EXTRA_PHOTOS));
+              setExtraImages((prev) => [...prev, ...picked].slice(0, maxNewExtras));
               e.target.value = "";
             }}
           />
+          {isRetry && retryExtraCount > 0 && (
+            <label className="check-row">
+              <input
+                type="checkbox"
+                checked={keepExtraViews}
+                onChange={(e) => setKeepExtraViews(e.target.checked)}
+              />
+              <span>
+                Keep {retryExtraCount} extra photo{retryExtraCount > 1 ? "s" : ""} from the
+                original
+              </span>
+            </label>
+          )}
           <div className="ref-views-grid">
             {extraImages.map((img, idx) => (
               <div className="ref-slot" key={`${img.name}-${idx}`}>
-                <span className="ref-label">Photo {idx + 2}</span>
+                <span className="ref-label">Photo {idx + 2 + keptExtras}</span>
                 <span className="ref-file">{img.name}</span>
                 <button
                   type="button"
@@ -207,7 +299,7 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
                 </button>
               </div>
             ))}
-            {extraImages.length < MAX_EXTRA_PHOTOS && (
+            {extraImages.length < maxNewExtras && (
               <div className="ref-slot" onClick={() => extraInputRef.current?.click()}>
                 <span className="ref-label">Add Photos</span>
                 <span className="ref-file">+ Add</span>
@@ -447,8 +539,8 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
           </>
         ) : (
           <>
-            <Sparkles size={16} />
-            <span>Generate 3D Splat</span>
+            {isRetry ? <RotateCcw size={16} /> : <Sparkles size={16} />}
+            <span>{isRetry ? "Retry with These Settings" : "Generate 3D Splat"}</span>
           </>
         )}
       </button>

@@ -53,7 +53,7 @@ class SceneRecord(BaseModel):
     name: str
     owner: str = "admin"
     backend: str
-    status: Literal["queued", "running", "completed", "failed"]
+    status: Literal["queued", "running", "completed", "failed", "cancelled"]
     progress: int = 0
     stage: str | None = None
     created_at: datetime

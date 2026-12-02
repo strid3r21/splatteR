@@ -2,11 +2,83 @@
 
 from __future__ import annotations
 
+import os
+import signal
+import subprocess
+import tempfile
+import threading
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any
 
 from ..models import BackendInfo, CameraPreset
+
+
+class JobCancelled(BaseException):
+    """Raised when the user cancels a generation job.
+
+    Subclasses BaseException (like KeyboardInterrupt) so the pipeline's many
+    best-effort `except Exception` fallbacks cannot swallow a cancellation.
+    """
+
+
+def check_cancelled(cancel_event: threading.Event | None) -> None:
+    if cancel_event is not None and cancel_event.is_set():
+        raise JobCancelled()
+
+
+def run_cancellable(
+    cmd: list[str],
+    cancel_event: threading.Event | None = None,
+    poll_seconds: float = 1.0,
+    **popen_kwargs: Any,
+) -> subprocess.CompletedProcess[str]:
+    """subprocess.run(..., capture_output=True, text=True) that a cancel event can kill.
+
+    The child runs in its own process group so the whole tree (e.g. SEVA's Python
+    process and any workers) is terminated on cancel. Output goes to temp files to
+    avoid pipe-buffer deadlocks on long, chatty runs.
+    """
+    with tempfile.TemporaryFile("w+") as out_f, tempfile.TemporaryFile("w+") as err_f:
+        proc = subprocess.Popen(
+            cmd,
+            stdout=out_f,
+            stderr=err_f,
+            text=True,
+            start_new_session=True,
+            **popen_kwargs,
+        )
+        try:
+            while True:
+                try:
+                    proc.wait(timeout=poll_seconds)
+                    break
+                except subprocess.TimeoutExpired:
+                    if cancel_event is not None and cancel_event.is_set():
+                        _kill_group(proc)
+                        raise JobCancelled()
+        except BaseException:
+            if proc.poll() is None:
+                _kill_group(proc)
+            raise
+        out_f.seek(0)
+        err_f.seek(0)
+        return subprocess.CompletedProcess(cmd, proc.returncode, out_f.read(), err_f.read())
+
+
+def _kill_group(proc: subprocess.Popen[str]) -> None:
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+        proc.wait(timeout=10)
+    except Exception:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except Exception:
+            pass
+        try:
+            proc.wait(timeout=5)
+        except Exception:
+            pass
 
 
 class SplatBackend(ABC):

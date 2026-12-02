@@ -1,5 +1,15 @@
 import React from "react";
-import { AlertTriangle, CheckCircle2, Clock, Download, Loader2, Trash2 } from "lucide-react";
+import {
+  AlertTriangle,
+  Ban,
+  CheckCircle2,
+  Clock,
+  Download,
+  Loader2,
+  RotateCcw,
+  Square,
+  Trash2,
+} from "lucide-react";
 import type { SceneRecord } from "../types";
 
 interface GalleryPanelProps {
@@ -7,6 +17,8 @@ interface GalleryPanelProps {
   selectedSceneId: string | null;
   onSelect: (scene: SceneRecord) => void;
   onDelete: (sceneId: string) => void;
+  onCancel: (sceneId: string) => void;
+  onRetry: (scene: SceneRecord) => void;
 }
 
 export const GalleryPanel: React.FC<GalleryPanelProps> = ({
@@ -14,6 +26,8 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
   selectedSceneId,
   onSelect,
   onDelete,
+  onCancel,
+  onRetry,
 }) => {
   return (
     <div className="panel-section gallery-section">
@@ -68,8 +82,13 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
                       </span>
                     )}
                     {scene.status === "failed" && (
-                      <span className="status-err">
+                      <span className="status-err" title={scene.error ?? undefined}>
                         <AlertTriangle size={11} /> Failed
+                      </span>
+                    )}
+                    {scene.status === "cancelled" && (
+                      <span className="status-cancel">
+                        <Ban size={11} /> Cancelled
                       </span>
                     )}
                   </div>
@@ -79,6 +98,29 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
                   className="gallery-actions"
                   onClick={(e) => e.stopPropagation()}
                 >
+                  {(scene.status === "queued" || scene.status === "running") && (
+                    <button
+                      type="button"
+                      className="icon-btn danger"
+                      title="Cancel run"
+                      onClick={() => onCancel(scene.id)}
+                    >
+                      <Square size={13} />
+                    </button>
+                  )}
+                  {scene.image_url &&
+                    scene.backend !== "imported" &&
+                    scene.status !== "queued" &&
+                    scene.status !== "running" && (
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        title="Retry with different settings"
+                        onClick={() => onRetry(scene)}
+                      >
+                        <RotateCcw size={14} />
+                      </button>
+                    )}
                   {scene.ply_url && (
                     <a
                       href={scene.ply_url}

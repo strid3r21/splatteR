@@ -85,10 +85,9 @@ export async function fetchScene(sceneId: string): Promise<SceneRecord> {
   return res.json();
 }
 
-export async function generateScene(opts: {
-  file: File;
-  extraImages?: File[];
+export interface SceneSettings {
   backend: string;
+  extraImages?: File[];
   name?: string;
   prompt?: string;
   seed?: number;
@@ -101,9 +100,9 @@ export async function generateScene(opts: {
   vlmModel?: string;
   floatOverlays?: boolean;
   vlmCritique?: boolean;
-}): Promise<SceneRecord> {
-  const form = new FormData();
-  form.append("file", opts.file);
+}
+
+function appendSettings(form: FormData, opts: SceneSettings): void {
   for (const img of opts.extraImages ?? []) form.append("extra_images", img);
   form.append("backend", opts.backend);
   if (opts.name) form.append("name", opts.name);
@@ -118,10 +117,35 @@ export async function generateScene(opts: {
   if (opts.vlmModel) form.append("vlm_model", opts.vlmModel);
   if (opts.floatOverlays !== undefined) form.append("float_overlays", String(opts.floatOverlays));
   if (opts.vlmCritique !== undefined) form.append("vlm_critique", String(opts.vlmCritique));
+}
 
-  const res = await fetch("/api/scenes/generate", {
+export async function generateScene(opts: SceneSettings & { file: File }): Promise<SceneRecord> {
+  const form = new FormData();
+  form.append("file", opts.file);
+  appendSettings(form, opts);
+  const res = await fetch("/api/scenes/generate", { method: "POST", body: form });
+  if (!res.ok) throw new Error(await parseError(res));
+  return res.json();
+}
+
+export async function retryScene(
+  sceneId: string,
+  opts: SceneSettings & { keepExtraViews: boolean }
+): Promise<SceneRecord> {
+  const form = new FormData();
+  appendSettings(form, opts);
+  form.append("keep_extra_views", String(opts.keepExtraViews));
+  const res = await fetch(`/api/scenes/${encodeURIComponent(sceneId)}/retry`, {
     method: "POST",
     body: form,
+  });
+  if (!res.ok) throw new Error(await parseError(res));
+  return res.json();
+}
+
+export async function cancelScene(sceneId: string): Promise<SceneRecord> {
+  const res = await fetch(`/api/scenes/${encodeURIComponent(sceneId)}/cancel`, {
+    method: "POST",
   });
   if (!res.ok) throw new Error(await parseError(res));
   return res.json();

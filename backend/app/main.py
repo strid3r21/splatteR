@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import logging
+import shutil
 import subprocess
+import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -19,6 +21,7 @@ from pydantic import BaseModel
 
 from .auth import COOKIE_NAME, SESSION_TTL_SECONDS, PublicUser, UserRecord, UserStore
 from .backends import BACKENDS
+from .backends.base import JobCancelled
 from .config import settings
 from .models import GpuInfo, SceneRecord, SystemInfo, VlmStatus
 from .storage import SceneStorage
@@ -41,6 +44,8 @@ user_store = UserStore(settings.DATA_DIR)
 
 # Single-worker queue prevents concurrent GPU jobs from OOMing 12GB GPUs
 executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="splatter-worker")
+# scene_id -> cancel flag, checked at every progress update and by backend subprocess loops
+_cancel_events: dict[str, threading.Event] = {}
 
 app = FastAPI(title="splatteR API", version="1.0.0")
 
@@ -135,9 +140,32 @@ def _pick_default_backend() -> str:
     return preferred
 
 
+def _free_gpu_memory() -> None:
+    try:
+        import gc
+
+        import torch
+
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:
+        pass
+
+
 def _run_generation_job(scene_id: str, backend_id: str, image_path: Path) -> None:
+    cancel_event = _cancel_events.setdefault(scene_id, threading.Event())
+    try:
+        _run_generation_job_inner(scene_id, backend_id, image_path, cancel_event)
+    finally:
+        _cancel_events.pop(scene_id, None)
+
+
+def _run_generation_job_inner(
+    scene_id: str, backend_id: str, image_path: Path, cancel_event: threading.Event
+) -> None:
     record = storage.get(scene_id)
-    if record is None:
+    if record is None or record.status == "cancelled" or cancel_event.is_set():
         return
 
     backend = BACKENDS.get(backend_id)
@@ -153,6 +181,8 @@ def _run_generation_job(scene_id: str, backend_id: str, image_path: Path) -> Non
     storage.save(record)
 
     def _report_progress(pct: int, stage: str) -> None:
+        if cancel_event.is_set():
+            raise JobCancelled()
         record.progress = max(0, min(100, int(pct)))
         record.stage = stage
         storage.save(record)
@@ -164,6 +194,7 @@ def _run_generation_job(scene_id: str, backend_id: str, image_path: Path) -> Non
 
         run_params = dict(record.params)
         run_params["_progress_cb"] = _report_progress
+        run_params["_cancel_event"] = cancel_event
 
         working_image_path = image_path
         floating_layers: list[dict[str, Any]] = []
@@ -254,6 +285,17 @@ def _run_generation_job(scene_id: str, backend_id: str, image_path: Path) -> Non
             record.orbit_url = f"/api/scenes/{scene_id}/orbit.mp4"
         storage.save(record)
         logger.info("Scene %s completed in %.2fs using %s", scene_id, elapsed, backend_id)
+    except JobCancelled:
+        logger.info("Scene %s cancelled by user", scene_id)
+        _free_gpu_memory()
+        if storage.get(scene_id) is None:
+            return  # scene was deleted while running; don't recreate its folder
+        record.status = "cancelled"
+        record.stage = "Cancelled"
+        record.error = None
+        record.completed_at = datetime.now(timezone.utc)
+        record.duration_seconds = round(time.perf_counter() - t0, 2)
+        storage.save(record)
     except Exception as exc:
         logger.exception("Scene %s failed with backend %s", scene_id, backend_id)
         record.status = "failed"
@@ -429,6 +471,96 @@ def get_scene(
     return _get_owned_scene(scene_id, user)
 
 
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
+
+
+def _resolve_backend(backend: str) -> str:
+    chosen_backend_id = backend.strip() or _pick_default_backend()
+    chosen_backend = BACKENDS.get(chosen_backend_id)
+    if chosen_backend is None:
+        raise HTTPException(status_code=400, detail=f"Unknown backend '{chosen_backend_id}'")
+    available, reason = chosen_backend.check_availability()
+    if not available:
+        raise HTTPException(
+            status_code=400,
+            detail=reason or f"Backend '{chosen_backend_id}' is unavailable",
+        )
+    return chosen_backend_id
+
+
+async def _save_extra_uploads(
+    uploads: list[UploadFile], scene_dir: Path, extra_views: list[str]
+) -> None:
+    """Append uploaded extra photos (any angle) to extra_views, up to MAX_EXTRA_VIEWS."""
+    max_bytes = settings.MAX_UPLOAD_MB * 1024 * 1024
+    for upload in uploads:
+        if len(extra_views) >= MAX_EXTRA_VIEWS:
+            break
+        if upload is None or not upload.filename:
+            continue
+        ref_ext = Path(upload.filename).suffix.lower()
+        if ref_ext not in IMAGE_EXTS:
+            continue
+        ref_bytes = await upload.read()
+        if 0 < len(ref_bytes) <= max_bytes:
+            ref_path = scene_dir / f"extra_{len(extra_views):02d}{ref_ext}"
+            ref_path.write_bytes(ref_bytes)
+            extra_views.append(str(ref_path))
+
+
+def _queue_scene(
+    scene_id: str,
+    image_path: Path,
+    backend_id: str,
+    name: str,
+    owner: str,
+    params: dict[str, Any],
+) -> SceneRecord:
+    record = SceneRecord(
+        id=scene_id,
+        name=name,
+        owner=owner,
+        backend=backend_id,
+        status="queued",
+        created_at=datetime.now(timezone.utc),
+        image_url=f"/api/scenes/{scene_id}/image",
+        camera=BACKENDS[backend_id].default_camera,
+        params=params,
+    )
+    storage.save(record)
+    _cancel_events[scene_id] = threading.Event()
+    executor.submit(_run_generation_job, scene_id, backend_id, image_path)
+    return record
+
+
+def _settings_params(
+    seed: int,
+    prompt: str,
+    num_frames: int,
+    orbit_rings: int,
+    seva_steps: int,
+    iterations: int,
+    gpu_index: int,
+    use_vlm: bool,
+    vlm_model: str,
+    float_overlays: bool,
+    vlm_critique: bool,
+) -> dict[str, Any]:
+    return {
+        "seed": seed,
+        "prompt": prompt.strip(),
+        "num_frames": num_frames,
+        "orbit_rings": orbit_rings,
+        "seva_steps": seva_steps,
+        "iterations": iterations,
+        "gpu_index": gpu_index,
+        "use_vlm": use_vlm,
+        "vlm_model": vlm_model.strip(),
+        "float_overlays": float_overlays,
+        "vlm_critique": vlm_critique,
+    }
+
+
 @app.post("/api/scenes/generate", response_model=SceneRecord)
 async def generate_scene(
     file: UploadFile = File(...),
@@ -451,23 +583,11 @@ async def generate_scene(
     vlm_critique: bool = Form(default=True),
     user: UserRecord = Depends(get_current_user),
 ) -> SceneRecord:
-    chosen_backend_id = backend.strip() or _pick_default_backend()
-    chosen_backend = BACKENDS.get(chosen_backend_id)
-    if chosen_backend is None:
-        raise HTTPException(
-            status_code=400, detail=f"Unknown backend '{chosen_backend_id}'"
-        )
-
-    available, reason = chosen_backend.check_availability()
-    if not available:
-        raise HTTPException(
-            status_code=400,
-            detail=reason or f"Backend '{chosen_backend_id}' is unavailable",
-        )
+    chosen_backend_id = _resolve_backend(backend)
 
     original_name = file.filename or "image.png"
     ext = Path(original_name).suffix.lower()
-    if ext not in {".png", ".jpg", ".jpeg", ".webp"}:
+    if ext not in IMAGE_EXTS:
         raise HTTPException(
             status_code=400,
             detail="Unsupported image format. Please upload PNG, JPG, or WEBP.",
@@ -486,54 +606,101 @@ async def generate_scene(
     image_path = scene_dir / f"input{ext}"
     image_path.write_bytes(content)
 
-    # Save optional extra photos of the subject (any angle). Their camera poses are
-    # estimated jointly with the main photo, so no angle labels are needed. The legacy
-    # left/right/back fields are accepted and treated as extra photos too.
+    # Extra photos of the subject (any angle): poses are estimated jointly with the main
+    # photo, so no angle labels are needed. Legacy left/right/back fields count as extras.
     extra_views: list[str] = []
-    uploads = [u for u in (left_image, right_image, back_image) if u is not None]
-    uploads.extend(extra_images or [])
-    for upload in uploads:
-        if len(extra_views) >= MAX_EXTRA_VIEWS:
-            break
-        if not upload.filename:
-            continue
-        ref_ext = Path(upload.filename).suffix.lower()
-        if ref_ext not in {".png", ".jpg", ".jpeg", ".webp"}:
-            continue
-        ref_bytes = await upload.read()
-        if 0 < len(ref_bytes) <= max_bytes:
-            ref_path = scene_dir / f"extra_{len(extra_views):02d}{ref_ext}"
-            ref_path.write_bytes(ref_bytes)
-            extra_views.append(str(ref_path))
+    legacy = [u for u in (left_image, right_image, back_image) if u is not None]
+    await _save_extra_uploads([*legacy, *(extra_images or [])], scene_dir, extra_views)
 
-    display_name = name.strip() or Path(original_name).stem
-    record = SceneRecord(
-        id=scene_id,
-        name=display_name,
-        owner=user.username,
-        backend=chosen_backend_id,
-        status="queued",
-        created_at=datetime.now(timezone.utc),
-        image_url=f"/api/scenes/{scene_id}/image",
-        camera=chosen_backend.default_camera,
-        params={
-            "seed": seed,
-            "prompt": prompt.strip(),
-            "extra_views": extra_views,
-            "num_frames": num_frames,
-            "orbit_rings": orbit_rings,
-            "seva_steps": seva_steps,
-            "iterations": iterations,
-            "gpu_index": gpu_index,
-            "use_vlm": use_vlm,
-            "vlm_model": vlm_model.strip(),
-            "float_overlays": float_overlays,
-            "vlm_critique": vlm_critique,
-        },
+    params = _settings_params(
+        seed, prompt, num_frames, orbit_rings, seva_steps, iterations, gpu_index,
+        use_vlm, vlm_model, float_overlays, vlm_critique,
     )
-    storage.save(record)
+    params["extra_views"] = extra_views
+    return _queue_scene(
+        scene_id,
+        image_path,
+        chosen_backend_id,
+        name.strip() or Path(original_name).stem,
+        user.username,
+        params,
+    )
 
-    executor.submit(_run_generation_job, scene_id, chosen_backend_id, image_path)
+
+@app.post("/api/scenes/{scene_id}/retry", response_model=SceneRecord)
+async def retry_scene(
+    scene_id: str,
+    extra_images: list[UploadFile] = File(default=[]),
+    keep_extra_views: bool = Form(default=True),
+    backend: str = Form(default=""),
+    name: str = Form(default=""),
+    prompt: str = Form(default=""),
+    seed: int = Form(default=23),
+    num_frames: int = Form(default=21),
+    orbit_rings: int = Form(default=2),
+    seva_steps: int = Form(default=30),
+    iterations: int = Form(default=3000),
+    gpu_index: int = Form(default=0),
+    use_vlm: bool = Form(default=False),
+    vlm_model: str = Form(default=""),
+    float_overlays: bool = Form(default=True),
+    vlm_critique: bool = Form(default=True),
+    user: UserRecord = Depends(get_current_user),
+) -> SceneRecord:
+    """Re-run a scene's input photo (and optionally its extra photos) as a NEW scene
+    with new settings, leaving the original untouched for comparison."""
+    source = _get_owned_scene(scene_id, user)
+    src_image = storage.get_image_path(scene_id)
+    if src_image is None:
+        raise HTTPException(status_code=400, detail="Original input image is missing.")
+    chosen_backend_id = _resolve_backend(backend or source.backend)
+
+    new_id = uuid.uuid4().hex[:12]
+    new_dir = storage.scene_dir(new_id)
+    image_path = new_dir / src_image.name
+    shutil.copy2(src_image, image_path)
+
+    extra_views: list[str] = []
+    if keep_extra_views:
+        for old in source.params.get("extra_views") or []:
+            old_p = Path(str(old))
+            if old_p.exists() and len(extra_views) < MAX_EXTRA_VIEWS:
+                dst = new_dir / f"extra_{len(extra_views):02d}{old_p.suffix.lower()}"
+                shutil.copy2(old_p, dst)
+                extra_views.append(str(dst))
+    await _save_extra_uploads(list(extra_images or []), new_dir, extra_views)
+
+    params = _settings_params(
+        seed, prompt, num_frames, orbit_rings, seva_steps, iterations, gpu_index,
+        use_vlm, vlm_model, float_overlays, vlm_critique,
+    )
+    params["extra_views"] = extra_views
+    params["retry_of"] = scene_id
+    return _queue_scene(
+        new_id,
+        image_path,
+        chosen_backend_id,
+        name.strip() or source.name,
+        user.username,
+        params,
+    )
+
+
+@app.post("/api/scenes/{scene_id}/cancel", response_model=SceneRecord)
+def cancel_scene(scene_id: str, user: UserRecord = Depends(get_current_user)) -> SceneRecord:
+    record = _get_owned_scene(scene_id, user)
+    if record.status not in ("queued", "running"):
+        return record
+    event = _cancel_events.setdefault(scene_id, threading.Event())
+    event.set()
+    if record.status == "queued":
+        # Not started yet: mark it now; the worker skips it when its turn comes.
+        record.status = "cancelled"
+        record.stage = "Cancelled"
+        record.completed_at = datetime.now(timezone.utc)
+        storage.save(record)
+    else:
+        logger.info("Cancellation requested for running scene %s", scene_id)
     return record
 
 
@@ -581,6 +748,18 @@ def get_scene_image(
     return FileResponse(path)
 
 
+@app.get("/api/scenes/{scene_id}/debug.jpg")
+def get_scene_debug_sheet(
+    scene_id: str, user: UserRecord = Depends(get_current_user)
+) -> FileResponse:
+    """Ground truth | trained | exported renders for a few training views."""
+    _get_owned_scene(scene_id, user)
+    path = storage.scene_dir(scene_id) / "debug_views.jpg"
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="No debug sheet for this scene")
+    return FileResponse(path, media_type="image/jpeg")
+
+
 @app.get("/api/scenes/{scene_id}/orbit.mp4")
 def get_scene_orbit(
     scene_id: str, user: UserRecord = Depends(get_current_user)
@@ -612,6 +791,9 @@ def delete_scene(
     scene_id: str, user: UserRecord = Depends(get_current_user)
 ) -> JSONResponse:
     _get_owned_scene(scene_id, user)
+    event = _cancel_events.get(scene_id)
+    if event is not None:
+        event.set()  # stop a queued/running job before its files disappear
     if not storage.delete(scene_id):
         raise HTTPException(status_code=404, detail="Scene not found")
     return JSONResponse({"deleted": scene_id})

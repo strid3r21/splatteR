@@ -8,6 +8,7 @@ import {
   Keyboard,
   Loader2,
   Maximize2,
+  Square,
   Minimize2,
   Orbit,
   RotateCcw,
@@ -17,6 +18,8 @@ import type { SceneRecord } from "../types";
 
 interface SplatViewerProps {
   scene: SceneRecord | null;
+  onCancel?: (sceneId: string) => void;
+  onRetry?: (scene: SceneRecord) => void;
 }
 
 type UpAxisPreset = {
@@ -41,7 +44,7 @@ function matchUpIndex(up: [number, number, number] | undefined): number {
   return idx >= 0 ? idx : 0;
 }
 
-export const SplatViewer: React.FC<SplatViewerProps> = ({ scene }) => {
+export const SplatViewer: React.FC<SplatViewerProps> = ({ scene, onCancel, onRetry }) => {
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const mountRef = useRef<HTMLDivElement | null>(null);
   const viewerRef = useRef<any>(null);
@@ -267,16 +270,40 @@ export const SplatViewer: React.FC<SplatViewerProps> = ({ scene }) => {
             <p style={{ marginTop: 10 }}>
               First run may download model weights to your persistent cache volume.
             </p>
+            {onCancel && (
+              <button
+                type="button"
+                className="secondary-btn"
+                style={{ marginTop: 12 }}
+                onClick={() => onCancel(scene.id)}
+              >
+                <Square size={13} />
+                <span>Cancel Run</span>
+              </button>
+            )}
           </div>
         </div>
       )}
 
       {/* Failed State */}
-      {scene && scene.status === "failed" && (
+      {scene && (scene.status === "failed" || scene.status === "cancelled") && (
         <div className="viewer-overlay-center">
-          <div className="empty-state-card error-card">
-            <h2>Generation Failed</h2>
-            <p className="error-pre">{scene.error || "Unknown error occurred."}</p>
+          <div className={`empty-state-card ${scene.status === "failed" ? "error-card" : ""}`}>
+            <h2>{scene.status === "failed" ? "Generation Failed" : "Run Cancelled"}</h2>
+            {scene.status === "failed" && (
+              <p className="error-pre">{scene.error || "Unknown error occurred."}</p>
+            )}
+            {onRetry && scene.image_url && (
+              <button
+                type="button"
+                className="secondary-btn"
+                style={{ marginTop: 12 }}
+                onClick={() => onRetry(scene)}
+              >
+                <RotateCcw size={13} />
+                <span>Retry with Different Settings</span>
+              </button>
+            )}
           </div>
         </div>
       )}

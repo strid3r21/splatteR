@@ -10,6 +10,7 @@ import {
   User as UserIcon,
 } from "lucide-react";
 import {
+  cancelScene,
   deleteScene,
   fetchMe,
   fetchScene,
@@ -18,6 +19,7 @@ import {
   generateScene,
   importPlyFile,
   logout,
+  retryScene,
 } from "./api";
 import { AdminUsersModal } from "./components/AdminUsersModal";
 import { GalleryPanel } from "./components/GalleryPanel";
@@ -36,6 +38,7 @@ export const App: React.FC = () => {
   const [scenes, setScenes] = useState<SceneRecord[]>([]);
   const [selectedSceneId, setSelectedSceneId] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [retrySource, setRetrySource] = useState<SceneRecord | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const plyInputRef = useRef<HTMLInputElement | null>(null);
@@ -98,34 +101,66 @@ export const App: React.FC = () => {
     return () => window.clearInterval(timer);
   }, [scenes, user]);
 
-  const handleGenerate = async (opts: GenerateOptions) => {
+  const settingsFrom = (opts: GenerateOptions) => ({
+    backend: selectedBackend,
+    extraImages: opts.extraImages,
+    name: opts.name,
+    prompt: opts.prompt,
+    seed: opts.seed,
+    numFrames: opts.numFrames,
+    orbitRings: opts.orbitRings,
+    sevaSteps: opts.sevaSteps,
+    iterations: opts.iterations,
+    gpuIndex: opts.gpuIndex,
+    useVlm: opts.useVlm,
+    vlmModel: opts.vlmModel,
+    floatOverlays: opts.floatOverlays,
+    vlmCritique: opts.vlmCritique,
+  });
+
+  const submitScene = async (create: () => Promise<SceneRecord>, failMsg: string) => {
     setErrorBanner(null);
     setIsSubmitting(true);
     try {
-      const created = await generateScene({
-        file: opts.file,
-        extraImages: opts.extraImages,
-        backend: selectedBackend,
-        name: opts.name,
-        prompt: opts.prompt,
-        seed: opts.seed,
-        numFrames: opts.numFrames,
-        orbitRings: opts.orbitRings,
-        sevaSteps: opts.sevaSteps,
-        iterations: opts.iterations,
-        gpuIndex: opts.gpuIndex,
-        useVlm: opts.useVlm,
-        vlmModel: opts.vlmModel,
-        floatOverlays: opts.floatOverlays,
-        vlmCritique: opts.vlmCritique,
-      });
+      const created = await create();
       setScenes((prev) => [created, ...prev]);
       setSelectedSceneId(created.id);
+      setRetrySource(null);
     } catch (err: any) {
-      setErrorBanner(err?.message || "Failed to start generation.");
+      setErrorBanner(err?.message || failMsg);
     } finally {
       setIsSubmitting(false);
     }
+  };
+
+  const handleGenerate = async (opts: GenerateOptions) => {
+    if (!opts.file) return;
+    const file = opts.file;
+    await submitScene(
+      () => generateScene({ ...settingsFrom(opts), file }),
+      "Failed to start generation."
+    );
+  };
+
+  const handleRetry = async (sourceId: string, opts: GenerateOptions) => {
+    await submitScene(
+      () => retryScene(sourceId, { ...settingsFrom(opts), keepExtraViews: opts.keepExtraViews }),
+      "Failed to start retry."
+    );
+  };
+
+  const handleCancel = async (sceneId: string) => {
+    try {
+      const updated = await cancelScene(sceneId);
+      setScenes((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+    } catch (err: any) {
+      setErrorBanner(err?.message || "Failed to cancel scene.");
+    }
+  };
+
+  const handleStartRetry = (scene: SceneRecord) => {
+    setRetrySource(scene);
+    setSidebarOpen(true);
   };
 
   const handleImportPly = async (file: File | undefined | null) => {
@@ -265,6 +300,9 @@ export const App: React.FC = () => {
               selectedBackend={selectedBackend}
               onSelectBackend={setSelectedBackend}
               onGenerate={handleGenerate}
+              onRetry={handleRetry}
+              retrySource={retrySource}
+              onClearRetry={() => setRetrySource(null)}
               isSubmitting={isSubmitting}
             />
             <GalleryPanel
@@ -272,12 +310,18 @@ export const App: React.FC = () => {
               selectedSceneId={selectedSceneId}
               onSelect={(s) => setSelectedSceneId(s.id)}
               onDelete={(id) => void handleDelete(id)}
+              onCancel={(id) => void handleCancel(id)}
+              onRetry={handleStartRetry}
             />
           </aside>
         )}
 
         <main className="viewport-area">
-          <SplatViewer scene={selectedScene} />
+          <SplatViewer
+            scene={selectedScene}
+            onCancel={(id) => void handleCancel(id)}
+            onRetry={handleStartRetry}
+          />
         </main>
       </div>
 

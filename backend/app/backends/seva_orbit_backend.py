@@ -9,7 +9,6 @@ import logging
 import math
 import os
 import shutil
-import subprocess
 import tempfile
 import time
 from pathlib import Path
@@ -20,7 +19,7 @@ from PIL import Image
 
 from ..config import settings
 from ..models import CameraPreset
-from .base import SplatBackend
+from .base import SplatBackend, check_cancelled, run_cancellable
 from .gsplat_trainer import train_gsplat_from_orbit
 from .orbit_planner import default_intrinsics, plan_orbit_rings
 from .pose_estimator import register_views, vggt_available
@@ -179,6 +178,7 @@ class SevaOrbitBackend(SplatBackend):
         orbit_video_out: Path,
         gpu_index: int = 0,
         num_steps: int = 30,
+        cancel_event: Any = None,
     ) -> tuple[list[Path], np.ndarray, np.ndarray]:
         """Run SEVA `img2trajvid`: P posed input photos -> our planned target trajectory.
 
@@ -267,14 +267,12 @@ class SevaOrbitBackend(SplatBackend):
             n_in,
             len(target_c2ws),
         )
-        proc = subprocess.run(
-            cmd,
-            cwd=str(SEVA_REPO_DIR),
-            env=env,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        try:
+            proc = run_cancellable(cmd, cancel_event, cwd=str(SEVA_REPO_DIR), env=env)
+        finally:
+            # SEVA writes into its repo dir; never leave a cancelled/failed run behind
+            if seva_out_root.exists() and not (work_dir / "seva_out").exists():
+                shutil.move(str(seva_out_root), str(work_dir / "seva_out"))
         # Move SEVA's outputs into our temp dir so they are cleaned up with it
         out_dir = work_dir / "seva_out"
         if seva_out_root.exists():
@@ -368,6 +366,7 @@ class SevaOrbitBackend(SplatBackend):
 
         params = params or {}
         progress_cb = params.get("_progress_cb")
+        cancel_event = params.get("_cancel_event")
         seed = int(params.get("seed", 23))
         frames_per_ring = max(12, min(40, int(params.get("num_frames", 21))))
         num_rings = max(1, min(3, int(params.get("orbit_rings", 2))))
@@ -393,6 +392,7 @@ class SevaOrbitBackend(SplatBackend):
             input_paths, input_c2ws, input_ks, subject_depth, n_extra = self._prepare_inputs(
                 image_path, extra_views, work_dir, gpu_index, progress_cb
             )
+            check_cancelled(cancel_event)
             n_inputs = len(input_paths)
             target_c2ws = plan_orbit_rings(subject_depth, frames_per_ring, num_rings)
             _mark("prepare_inputs" + ("+vggt" if n_inputs > 1 or n_extra else ""))
@@ -415,6 +415,7 @@ class SevaOrbitBackend(SplatBackend):
                 orbit_video_out=orbit_video_out,
                 gpu_index=gpu_index,
                 num_steps=seva_steps,
+                cancel_event=cancel_event,
             )
             _mark(f"seva_generate({len(target_c2ws)} views, {seva_steps} steps)")
             vlm_meta = params.get("_vlm_meta")
@@ -480,7 +481,7 @@ class SevaOrbitBackend(SplatBackend):
                     s_cmd = ["sharp", "predict", "-i", str(sharp_in), "-o", str(sharp_out)]
                     if settings.SHARP_CHECKPOINT:
                         s_cmd.extend(["-c", settings.SHARP_CHECKPOINT])
-                    s_proc = subprocess.run(s_cmd, env=s_env, capture_output=True, text=True, check=False)
+                    s_proc = run_cancellable(s_cmd, cancel_event, env=s_env)
                     if s_proc.returncode == 0:
                         plys = sorted(sharp_out.rglob("*.ply"))
                         if plys:

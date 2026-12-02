@@ -5,14 +5,13 @@ from __future__ import annotations
 import logging
 import os
 import shutil
-import subprocess
 import tempfile
 from pathlib import Path
 from typing import Any
 
 from ..config import settings
 from ..models import CameraPreset
-from .base import SplatBackend
+from .base import SplatBackend, run_cancellable
 
 logger = logging.getLogger(__name__)
 
@@ -83,13 +82,7 @@ class SharpBackend(SplatBackend):
             logger.info("Running SHARP command: %s", " ".join(cmd))
             if callable(progress_cb):
                 progress_cb(35, "Running Apple SHARP GPU inference...")
-            proc = subprocess.run(
-                cmd,
-                env=env,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
+            proc = run_cancellable(cmd, params.get("_cancel_event"), env=env)
             if proc.returncode != 0:
                 stderr_tail = (proc.stderr or proc.stdout or "").strip()[-1500:]
                 raise RuntimeError(
