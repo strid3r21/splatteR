@@ -121,11 +121,15 @@ class TrellisBackend(SplatBackend):
         os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
         install_trellis_optional_stubs()
+        from huggingface_hub import snapshot_download
         from trellis.pipelines import TrellisImageTo3DPipeline  # type: ignore
 
         logger.info("Loading TRELLIS pipeline on cuda:%d: %s", dev_idx, settings.TRELLIS_MODEL_ID)
         torch.cuda.set_device(dev_idx)
-        pipeline = TrellisImageTo3DPipeline.from_pretrained(settings.TRELLIS_MODEL_ID)
+        # Download repo snapshot locally so TRELLIS loads sub-ckpts from disk
+        # (avoids huggingface_hub>=1.0 404 bug on relative 'ckpts/...' paths).
+        local_model_dir = snapshot_download(repo_id=settings.TRELLIS_MODEL_ID)
+        pipeline = TrellisImageTo3DPipeline.from_pretrained(local_model_dir)
         pipeline.to(f"cuda:{dev_idx}")
         self._pipeline = pipeline
         return self._pipeline

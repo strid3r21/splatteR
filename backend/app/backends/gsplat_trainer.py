@@ -305,22 +305,22 @@ def train_gsplat_from_orbit(
     )
 
     optimizers = {
-        "means": torch.optim.Adam([params["means"]], lr=1.2e-4 * scene_scale),
-        "scales": torch.optim.Adam([params["scales"]], lr=3.5e-3),
+        "means": torch.optim.Adam([params["means"]], lr=1.6e-4 * scene_scale),
+        "scales": torch.optim.Adam([params["scales"]], lr=3.0e-3),
         "quats": torch.optim.Adam([params["quats"]], lr=8.0e-4),
-        "opacities": torch.optim.Adam([params["opacities"]], lr=4.0e-2),
-        "colors": torch.optim.Adam([params["colors"]], lr=1.2e-2),
+        "opacities": torch.optim.Adam([params["opacities"]], lr=3.5e-2),
+        "colors": torch.optim.Adam([params["colors"]], lr=2.5e-3),
     }
 
-    # Gentler densification prevents leaf/foliage shimmer across SEVA views from exploding
+    # Gentler densification without mid-run opacity resets (short sparse-view training)
     strategy = DefaultStrategy(
-        prune_opa=0.02,
-        grow_grad2d=0.0006,
+        prune_opa=0.015,
+        grow_grad2d=0.0005,
         grow_scale3d=0.012,
-        prune_scale3d=0.045,
+        prune_scale3d=0.05,
         refine_start_iter=300,
-        refine_stop_iter=max(400, int(iterations * 0.78)),
-        reset_every=1000,
+        refine_stop_iter=max(400, int(iterations * 0.75)),
+        reset_every=999999,
         refine_every=150,
         verbose=False,
     )
@@ -382,9 +382,8 @@ def train_gsplat_from_orbit(
         )
         strategy.step_pre_backward(params, optimizers, strategy_state, step, info)
 
-        # Composite onto random background color to stop black streak floaters
-        rand_bg = torch.rand((1, 1, 3), device=device)
-        pred = render_colors[0] + (1.0 - render_alphas[0]) * rand_bg
+        # Full-frame SEVA views have no transparent background; avoid random neon BG noise
+        pred = render_colors[0]
         gt = gt_images[v_idx]
 
         l1 = F.l1_loss(pred, gt)

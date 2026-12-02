@@ -159,25 +159,34 @@ class VlmClient:
         payload = {
             "model": chosen_model,
             "temperature": 0.1,
-            "max_tokens": 1024,
+            "max_tokens": 4096,
+            "response_format": {"type": "json_object"},
             "messages": [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": content},
             ],
         }
 
-        req = urllib.request.Request(
-            f"{self.api_url}/chat/completions",
-            data=json.dumps(payload).encode("utf-8"),
-            headers=self._headers(),
-            method="POST",
-        )
-        try:
+        def _post(body: dict[str, Any]) -> dict[str, Any]:
+            req = urllib.request.Request(
+                f"{self.api_url}/chat/completions",
+                data=json.dumps(body).encode("utf-8"),
+                headers=self._headers(),
+                method="POST",
+            )
             with urllib.request.urlopen(req, timeout=timeout) as resp:
-                raw = json.loads(resp.read().decode("utf-8"))
+                return json.loads(resp.read().decode("utf-8"))
+
+        try:
+            raw = _post(payload)
         except urllib.error.HTTPError as exc:
-            body = exc.read().decode("utf-8", errors="ignore")[:500]
-            raise RuntimeError(f"VLM HTTP {exc.code}: {body}") from exc
+            # Some OpenAI-compatible servers reject response_format; retry without it
+            if exc.code == 400 and "response_format" in payload:
+                payload.pop("response_format", None)
+                raw = _post(payload)
+            else:
+                body = exc.read().decode("utf-8", errors="ignore")[:500]
+                raise RuntimeError(f"VLM HTTP {exc.code}: {body}") from exc
 
         text = raw["choices"][0]["message"]["content"]
         return _extract_json_block(text)
