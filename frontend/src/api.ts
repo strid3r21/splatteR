@@ -158,6 +158,9 @@ export interface VideoSettings {
   iterations?: number;
   trainRes?: number;
   subjectOnly?: boolean;
+  cleanEdges?: boolean;
+  bgFill?: boolean;
+  stableDepth?: boolean;
 }
 
 function appendVideoSettings(form: FormData, v: VideoSettings): void {
@@ -175,6 +178,10 @@ function appendVideoSettings(form: FormData, v: VideoSettings): void {
       if (v.iterations) form.set("iterations", String(v.iterations));
       if (v.trainRes) form.set("train_res", String(v.trainRes));
       if (v.subjectOnly !== undefined) form.set("subject_only", String(v.subjectOnly));
+    } else {
+      if (v.cleanEdges !== undefined) form.set("clean_edges", String(v.cleanEdges));
+      if (v.bgFill !== undefined) form.set("bg_fill", String(v.bgFill));
+      if (v.stableDepth !== undefined) form.set("stable_depth", String(v.stableDepth));
     }
   }
 }

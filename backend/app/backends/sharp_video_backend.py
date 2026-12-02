@@ -25,6 +25,13 @@ VIDEO_DIR_NAME = "video4d"
 # Grid thinning per density: SHARP predicts 2 x 768 x 768 splats per frame
 DENSITY_STRIDE = {"light": 4, "standard": 3, "dense": 2}
 REPO_ROOT = Path(__file__).resolve().parents[3]
+VDA_DIR = Path(os.getenv("SPLATTER_VDA_DIR", "/opt/video-depth-anything"))
+
+
+def _as_bool(v: Any) -> bool:
+    if isinstance(v, str):
+        return v.strip().lower() in {"1", "true", "yes", "on"}
+    return bool(v)
 
 
 class SharpVideoBackend(SplatBackend):
@@ -66,6 +73,9 @@ class SharpVideoBackend(SplatBackend):
         stride = DENSITY_STRIDE.get(density, 3)
         focal_35mm = max(10.0, min(200.0, float(params.get("focal_35mm", 28.0))))
         gpu_index = int(params.get("gpu_index", 0))
+        clean_edges = _as_bool(params.get("clean_edges", True))
+        bg_fill = _as_bool(params.get("bg_fill", True))
+        stable_depth = _as_bool(params.get("stable_depth", True))
         max_frames = int(round(fps * duration_s))
 
         out_dir = output_ply_path.parent / VIDEO_DIR_NAME
@@ -111,14 +121,24 @@ class SharpVideoBackend(SplatBackend):
                     sys.executable, "-m", "backend.app.backends.sharp_video_worker",
                     "--frames", str(frames_dir), "--out", str(out_dir),
                     "--stride", str(stride), "--focal-35mm", f"{focal_35mm:.2f}",
+                    "--vda-dir", str(VDA_DIR),
                 ]
+                if clean_edges:
+                    cmd.append("--clean-edges")
+                if bg_fill:
+                    cmd.append("--bg-fill")
+                if stable_depth:
+                    cmd.append("--stable-depth")
                 if settings.SHARP_CHECKPOINT:
                     cmd += ["--checkpoint", settings.SHARP_CHECKPOINT]
 
                 def poll() -> None:
                     done = len(list(out_dir.glob("f*.sv16"))) if out_dir.exists() else 0
                     pct = 10 + int(85 * done / max(1, n_frames))
-                    report(pct, f"SHARP 3D video: frame {done}/{n_frames}")
+                    if done == 0 and (stable_depth or bg_fill):
+                        report(9, "Preparing: consistent depth and subject cut-outs for the clip...")
+                    else:
+                        report(pct, f"SHARP 3D video: frame {done}/{n_frames}")
 
                 logger.info(
                     "3D video: %d frames @ %d fps, stride %d (%s), focal %.0fmm",
@@ -132,6 +152,14 @@ class SharpVideoBackend(SplatBackend):
                     if line.startswith("LOADED"):
                         logger.info("3D video: SHARP model %s", line.lower())
 
+            enhance_path = out_dir / "enhance.json"
+            if enhance_path.exists():
+                enhance = json.loads(enhance_path.read_text(encoding="utf-8"))
+                logger.info("3D video enhancements: %s", enhance)
+                vlm_meta = params.get("_vlm_meta")
+                if isinstance(vlm_meta, dict):
+                    vlm_meta["video_enhance"] = enhance
+                enhance_path.unlink(missing_ok=True)
             frames = json.loads((out_dir / "frames.json").read_text(encoding="utf-8"))
             first = json.loads((out_dir / "first_frame.json").read_text(encoding="utf-8"))
             manifest = {

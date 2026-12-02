@@ -69,6 +69,14 @@ RUN git clone --depth 1 https://github.com/Stability-AI/stable-virtual-camera.gi
 RUN pip install --no-deps git+https://github.com/facebookresearch/vggt.git@a288dd0f14786c93483e45524328726ab7b1b4ce && \
     python -c "from vggt.models.vggt import VGGT; from vggt.utils.pose_enc import pose_encoding_to_extri_intri; print('VGGT import verified')"
 
+# Video Depth Anything (temporally consistent depth for 3D video). Code Apache-2.0; the
+# Large weights (CC-BY-NC-4.0, personal use) download on first use, pinned in the worker.
+ARG VDA_REV=4f5ae23172ba60fd7bc11ef671cca678842c7072
+RUN git clone https://github.com/DepthAnything/Video-Depth-Anything.git /opt/video-depth-anything && \
+    cd /opt/video-depth-anything && git checkout ${VDA_REV} && rm -rf .git assets && \
+    pip install easydict && \
+    cd /opt/video-depth-anything && python -c "import sys; sys.path.insert(0, '.'); from video_depth_anything.video_depth import VideoDepthAnything; print('Video Depth Anything import OK')"
+
 # MOSS-Image + community AnyPaint adapter (inpainting for SHARP "extended parallax").
 # It needs transformers 5.x and a pinned DiffSynth-Studio, which would break SEVA/VGGT,
 # and its DiffSynth deps need torch >= 2.10, so it gets a fully separate venv with its own

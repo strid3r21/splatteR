@@ -36,6 +36,9 @@ export interface VideoOptions {
   iterations: number;
   trainRes: number;
   subjectOnly: boolean;
+  cleanEdges: boolean;
+  bgFill: boolean;
+  stableDepth: boolean;
 }
 
 const ORBIT_MAX_S = 30;
@@ -140,6 +143,9 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
   const [orbitFrames, setOrbitFrames] = useState(48);
   const [orbitIters, setOrbitIters] = useState(5000);
   const [orbitRes, setOrbitRes] = useState(960);
+  const [cleanEdges, setCleanEdges] = useState(true);
+  const [bgFill, setBgFill] = useState(true);
+  const [stableDepth, setStableDepth] = useState(true);
 
   const retryExtraCount =
     retrySource && Array.isArray(retrySource.params?.extra_views)
@@ -203,6 +209,9 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
       setOrbitFrames(num(p.orbit_frames, 48));
       setOrbitIters(num(p.iterations, 5000));
       setOrbitRes(num(p.train_res, 960));
+      setCleanEdges(p.clean_edges !== false);
+      setBgFill(p.bg_fill !== false);
+      setStableDepth(p.stable_depth !== false);
       if (p.density === "light" || p.density === "standard" || p.density === "dense") {
         setVideoDensity(p.density);
       }
@@ -293,6 +302,9 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
         iterations: orbitIters,
         trainRes: orbitRes,
         subjectOnly,
+        cleanEdges,
+        bgFill,
+        stableDepth,
       },
       file,
       extraImages: extraImages.slice(0, maxNewExtras),
@@ -653,6 +665,22 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
             {clipLength !== null && ` · clip is ${clipLength.toFixed(1)}s`}. Phone main
             cameras are ~24–28mm.
           </div>
+          <label className="check-row">
+            <input type="checkbox" checked={bgFill} onChange={(e) => setBgFill(e.target.checked)} />
+            <span>Fill behind people from other frames (fixed camera)</span>
+          </label>
+          <label className="check-row">
+            <input type="checkbox" checked={cleanEdges} onChange={(e) => setCleanEdges(e.target.checked)} />
+            <span>Clean depth edges (remove stretched “rubber sheet” splats)</span>
+          </label>
+          <label className="check-row">
+            <input type="checkbox" checked={stableDepth} onChange={(e) => setStableDepth(e.target.checked)} />
+            <span>Steady depth over time (Video Depth Anything)</span>
+          </label>
+          <p className="field-hint">
+            Background fill only kicks in when the camera is (nearly) still; it is skipped
+            automatically for moving shots. These add roughly a minute of preparation.
+          </p>
           {!activeBackendObj?.available && activeBackendObj?.reason && (
             <div className="backend-reason">{activeBackendObj.reason}</div>
           )}

@@ -784,9 +784,13 @@ def _video_params(
     fps: int, start_s: float, duration_s: float, density: str, focal_35mm: float, gpu_index: int,
     video_mode: str = "3d_video", orbit_frames: int = 48, iterations: int = 5000,
     train_res: int = 960, subject_only: bool = True,
+    clean_edges: bool = True, bg_fill: bool = True, stable_depth: bool = True,
 ) -> dict[str, Any]:
     orbit = video_mode == "orbit"
     return {
+        "clean_edges": bool(clean_edges),
+        "bg_fill": bool(bg_fill),
+        "stable_depth": bool(stable_depth),
         "video_mode": "orbit" if orbit else "3d_video",
         "orbit_frames": max(16, min(96, int(orbit_frames))),
         "iterations": max(1500, min(10000, int(iterations))),
@@ -847,6 +851,9 @@ async def generate_video_scene(
     iterations: int = Form(default=5000),
     train_res: int = Form(default=960),
     subject_only: bool = Form(default=True),
+    clean_edges: bool = Form(default=True),
+    bg_fill: bool = Form(default=True),
+    stable_depth: bool = Form(default=True),
     user: UserRecord = Depends(get_current_user),
 ) -> SceneRecord:
     original_name = file.filename or "clip.mp4"
@@ -871,6 +878,7 @@ async def generate_video_scene(
         params = _video_params(
             fps, start_s, duration_s, density, focal_35mm, gpu_index,
             video_mode, orbit_frames, iterations, train_res, subject_only,
+            clean_edges, bg_fill, stable_depth,
         )
         # ffmpeg thumbnail runs off the event loop
         return await asyncio.to_thread(
@@ -914,6 +922,9 @@ async def retry_scene(
     video_mode: str = Form(default=""),
     orbit_frames: int = Form(default=48),
     train_res: int = Form(default=960),
+    clean_edges: bool = Form(default=True),
+    bg_fill: bool = Form(default=True),
+    stable_depth: bool = Form(default=True),
     user: UserRecord = Depends(get_current_user),
 ) -> SceneRecord:
     """Re-run a scene's input photo (and optionally its extra photos) as a NEW scene
@@ -931,6 +942,7 @@ async def retry_scene(
         params = _video_params(
             fps, start_s, duration_s, density, focal_35mm, gpu_index,
             mode, orbit_frames, iterations, train_res, subject_only,
+            clean_edges, bg_fill, stable_depth,
         )
         params["retry_of"] = scene_id
         try:
@@ -1091,7 +1103,7 @@ def get_scene_diagnostics(
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.writestr("scene.json", record.model_dump_json(indent=2))
-        for name in (JOB_LOG_NAME, "debug_views.jpg", "cameras.json"):
+        for name in (JOB_LOG_NAME, "debug_views.jpg", "cameras.json", "background_plate.jpg"):
             if (scene_dir / name).is_file():
                 zf.write(scene_dir / name, name)
         image = storage.get_image_path(scene_id)

@@ -66,6 +66,39 @@ def pack_sv16(
     return header + out.tobytes()
 
 
+VDA_REPO = "depth-anything/Video-Depth-Anything-Large"
+VDA_REV = "7aafbcb5c6af0bac741aad2b6471894fb4761afa"
+VDA_FILE = "video_depth_anything_vitl.pth"
+
+
+def video_disparity(vda_dir: str, images: list[np.ndarray], device) -> np.ndarray:
+    """Temporally consistent relative disparity for all frames, (N, h, w) at <= 512 px."""
+    import gc
+
+    import cv2
+    import torch
+    from huggingface_hub import hf_hub_download
+
+    sys.path.insert(0, vda_dir)
+    from video_depth_anything.video_depth import VideoDepthAnything  # noqa: E402
+
+    model = VideoDepthAnything(encoder="vitl", features=256, out_channels=[256, 512, 1024, 1024])
+    ckpt = hf_hub_download(VDA_REPO, VDA_FILE, revision=VDA_REV)
+    model.load_state_dict(torch.load(ckpt, map_location="cpu"), strict=True)
+    model = model.to(device).eval()
+    try:
+        frames = np.stack(images)
+        depths, _ = model.infer_video_depth(frames, 24, input_size=518, device=device.type)
+    finally:
+        del model
+        gc.collect()
+        torch.cuda.empty_cache()
+    h, w = images[0].shape[:2]
+    sc = min(1.0, 512 / max(h, w))
+    size = (max(1, round(w * sc)), max(1, round(h * sc)))
+    return np.stack([cv2.resize(d.astype(np.float32), size, interpolation=cv2.INTER_AREA) for d in depths])
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--frames", type=Path, required=True)
@@ -74,6 +107,10 @@ def main() -> int:
     ap.add_argument("--focal-35mm", type=float, default=28.0)
     ap.add_argument("--checkpoint", type=str, default="")
     ap.add_argument("--min-opacity", type=float, default=0.05)
+    ap.add_argument("--clean-edges", action="store_true", help="remove depth-edge rubber sheets")
+    ap.add_argument("--bg-fill", action="store_true", help="fixed camera: shared background plate")
+    ap.add_argument("--stable-depth", action="store_true", help="Video Depth Anything correction")
+    ap.add_argument("--vda-dir", type=str, default="/opt/video-depth-anything")
     args = ap.parse_args()
 
     import torch
@@ -125,6 +162,57 @@ def main() -> int:
         return 2
     args.out.mkdir(parents=True, exist_ok=True)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    from backend.app.backends import video_enhance as ve
+
+    images = [np.asarray(Image.open(fp).convert("RGB")) for fp in frames]
+    h, w = images[0].shape[:2]
+    s = max(1, int(args.stride))
+    stats: dict = {"clean_edges": bool(args.clean_edges)}
+
+    # 1) Temporally consistent depth for the whole clip (Video Depth Anything)
+    disp = None
+    if args.stable_depth:
+        try:
+            print("STAGE stable depth (Video Depth Anything)", flush=True)
+            disp = video_disparity(args.vda_dir, images, device)
+            stats["stable_depth"] = True
+        except Exception as exc:  # optional: fall back to per-frame scale smoothing
+            print(f"WARN stable depth unavailable: {exc}", flush=True)
+            stats["stable_depth"] = f"unavailable: {exc}"
+
+    # 2) Subject mattes + fixed-camera check + clean background plate
+    masks = None
+    plate = None
+    if args.bg_fill:
+        try:
+            print("STAGE cutting out the moving subject", flush=True)
+            from backend.app.backends.subject_matting import SubjectMatter
+
+            matter = SubjectMatter(0)
+            try:
+                masks = [matter(Image.fromarray(im)) > 0.35 for im in images]
+            finally:
+                matter.close()
+            import cv2
+
+            small = [cv2.resize(cv2.cvtColor(im, cv2.COLOR_RGB2GRAY), (256, max(16, round(256 * h / w)))) for im in images]
+            small_m = [cv2.resize(m.astype(np.uint8), (256, small[0].shape[0])) > 0 for m in masks]
+            small_m = [cv2.dilate(m.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0 for m in small_m]
+            static, score = ve.camera_is_static(small, small_m)
+            stats["camera_static"] = bool(static)
+            stats["camera_motion_score"] = round(score, 2)
+            if static:
+                dil = [cv2.dilate(m.astype(np.uint8), np.ones((15, 15), np.uint8)) > 0 for m in masks]
+                plate, never = ve.clean_plate(images, dil)
+                stats["plate_never_seen_pct"] = round(100 * float(never.mean()), 2)
+                Image.fromarray(plate).save(args.out.parent / "background_plate.jpg", quality=90)
+                print(f"BACKGROUND static camera (motion {score:.1f}); {100 * never.mean():.1f}% of the plate never visible", flush=True)
+            else:
+                print(f"BACKGROUND camera moves (motion {score:.1f}); per-frame backgrounds kept", flush=True)
+        except Exception as exc:
+            print(f"WARN background fill unavailable: {exc}", flush=True)
+            stats["bg_fill"] = f"unavailable: {exc}"
+            masks, plate = None, None
 
     t0 = time.time()
     if args.checkpoint:
@@ -136,53 +224,117 @@ def main() -> int:
     predictor.eval().to(device)
     print(f"LOADED {time.time() - t0:.1f}s", flush=True)
 
-    s = max(1, int(args.stride))
+    def run_sharp(img: np.ndarray):
+        f_px = float(sharp_io.convert_focallength(w, h, args.focal_35mm))
+        g, mult = predict_thinned(img, f_px, s)
+        n = math.isqrt(g.mean_vectors.shape[1] // 2)
+        return (
+            g.mean_vectors[0].float().cpu().numpy(),
+            (g.singular_values[0] * mult).float().cpu().numpy(),
+            g.quaternions[0].float().cpu().numpy(),
+            cs_utils.linearRGB2sRGB(g.colors[0]).clamp(0, 1).float().cpu().numpy(),
+            g.opacities[0].float().cpu().numpy().reshape(-1),
+            n,
+            f_px,
+        )
+
+    # VDA disparity -> SHARP depth mapping, fitted once on the first frames
+    ab = None
+    if disp is not None:
+        ds, zs = [], []
+        for k in range(min(8, len(images))):
+            m_, _, _, _, o_, n_, _ = run_sharp(images[k])
+            z0 = m_[: n_ * n_, 2].reshape(n_, n_)
+            dg = ve.grid_sample(disp[k], n_)
+            ok = (o_[: n_ * n_].reshape(n_, n_) > 0.5) & ~ve.depth_edges(z0)
+            ds.append(dg[ok])
+            zs.append(z0[ok])
+        ab = ve.fit_disparity_to_depth(np.concatenate(ds), np.concatenate(zs))
+        if ab is None:
+            print("WARN stable depth: could not fit Video Depth Anything to SHARP; using scale smoothing", flush=True)
+            stats["stable_depth"] = "fit failed"
+        else:
+            stats["vda_fit"] = [round(ab[0], 5), round(ab[1], 5)]
+
+    # Background plate -> one shared splat
+    bg = None
+    if plate is not None:
+        pm, ps, pq, pc, po, pn, _ = run_sharp(plate)
+        if ab is not None:
+            # Background depth from the median VDA disparity of background pixels
+            bg_disp = np.median(np.stack([d for d in disp[:: max(1, len(disp) // 30)]]), axis=0)
+            c = ve.depth_correction(pm[: pn * pn, 2].reshape(pn, pn), ve.grid_sample(bg_disp, pn), *ab).reshape(-1)
+            c = np.concatenate([c, c])[:, None]
+            pm, ps = pm * c, ps * c
+        keep = po > args.min_opacity
+        bg = (pm[keep], ps[keep], pq[keep], pc[keep], po[keep])
+        bg_z0 = pm[: pn * pn, 2].reshape(pn, pn)
+        stats["background_splats"] = int(keep.sum())
+
     depth_ema: float | None = None
     meta_frames = []
-    for i, fp in enumerate(frames):
-        img = np.asarray(Image.open(fp).convert("RGB"))
-        h, w = img.shape[:2]
-        f_px = float(sharp_io.convert_focallength(w, h, args.focal_35mm))
-        g, scale_mult = predict_thinned(img, f_px, s)
-        # Kept splats are enlarged to cover the thinned grid's gaps
-        means = g.mean_vectors[0]
-        scales = g.singular_values[0] * scale_mult
-        quats = g.quaternions[0]
-        rgb = cs_utils.linearRGB2sRGB(g.colors[0]).clamp(0, 1)
-        opa = g.opacities[0]
+    removed_sheets = 0
+    for i, img in enumerate(images):
+        means, scales, quats, rgb, opa, n, f_px = run_sharp(img)
+        nn = n * n
         keep = opa > args.min_opacity
-        means, scales, quats, rgb, opa = means[keep], scales[keep], quats[keep], rgb[keep], opa[keep]
+        if args.clean_edges:
+            sheet = ve.rubber_sheets(means, scales, quats, n)
+            removed_sheets += int((sheet & keep).sum())
+            keep &= ~sheet
 
-        # Temporal depth stabilisation: SHARP's per-frame metric scale wobbles slightly,
-        # which reads as "breathing". Rescale each frame about the camera so its central
-        # depth follows a smoothed track (slow, real depth changes are preserved).
-        z = means[:, 2]
-        solid = z[opa > 0.5] if int((opa > 0.5).sum()) > 100 else z
-        med = float(torch.median(solid).item())
-        depth_ema = med if depth_ema is None else 0.8 * depth_ema + 0.2 * med
-        k = depth_ema / max(med, 1e-6)
-        means = means * k
-        scales = scales * k
+        z0 = means[:nn, 2].reshape(n, n)
+        if ab is not None:
+            # Per-pixel pull towards Video Depth Anything's temporally consistent depth
+            c = ve.depth_correction(z0, ve.grid_sample(disp[i], n), *ab).reshape(-1)
+            c = np.concatenate([c, c])[:, None]
+            means, scales = means * c, scales * c
+        elif bg is not None and masks is not None:
+            # Put the subject on the background plate's depth scale (also steadies it)
+            fg_grid = ve.grid_sample(masks[i].astype(np.uint8) * 255, n) > 64
+            k = ve.subject_scale(z0, bg_z0, fg_grid)
+            if k is not None:
+                means, scales = means * k, scales * k
+        else:
+            # Temporal depth stabilisation: SHARP's per-frame metric scale wobbles
+            # slightly ("breathing"); follow a smoothed track of the central depth.
+            z = means[:, 2]
+            solid = z[opa > 0.5] if int((opa > 0.5).sum()) > 100 else z
+            med = float(np.median(solid))
+            depth_ema = med if depth_ema is None else 0.8 * depth_ema + 0.2 * med
+            k = depth_ema / max(med, 1e-6)
+            means, scales = means * k, scales * k
 
-        blob = pack_sv16(
-            means.float().cpu().numpy(),
-            scales.float().cpu().numpy(),
-            quats.float().cpu().numpy(),
-            rgb.float().cpu().numpy(),
-            opa.float().cpu().numpy(),
-        )
+        if bg is not None and masks is not None:
+            # Subject only from this frame; everything else from the shared background
+            import cv2
+
+            fg_grid = ve.grid_sample(masks[i].astype(np.uint8) * 255, n) > 64
+            fg_grid = cv2.dilate(fg_grid.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+            fg = np.concatenate([fg_grid.reshape(-1), fg_grid.reshape(-1)])
+            keep &= fg
+            parts = [(means[keep], scales[keep], quats[keep], rgb[keep], opa[keep]), bg]
+            means, scales, quats, rgb, opa = (np.concatenate([p[j] for p in parts]) for j in range(5))
+        else:
+            means, scales, quats, rgb, opa = means[keep], scales[keep], quats[keep], rgb[keep], opa[keep]
+
+        blob = pack_sv16(means, scales, quats, rgb, opa)
         name = f"f{i:04d}.sv16"
         tmp = args.out / (name + ".tmp")
         tmp.write_bytes(blob)
         tmp.replace(args.out / name)
-        meta_frames.append({"file": name, "count": int(len(means)), "median_depth": depth_ema})
+        zc = means[:, 2]
+        meta_frames.append({"file": name, "count": int(len(means)), "median_depth": float(np.median(zc[zc > 0])) if (zc > 0).any() else 1.0})
         if i == 0:
             (args.out / "first_frame.json").write_text(
                 json.dumps({"focal_px": f_px, "width": w, "height": h}), encoding="utf-8"
             )
-        print(f"FRAME {i + 1}/{len(frames)}", flush=True)
+        print(f"FRAME {i + 1}/{len(images)}", flush=True)
 
+    stats["rubber_sheets_removed"] = removed_sheets
     (args.out / "frames.json").write_text(json.dumps(meta_frames), encoding="utf-8")
+    (args.out / "enhance.json").write_text(json.dumps(stats), encoding="utf-8")
+    print(f"STATS {json.dumps(stats)}", flush=True)
     print("DONE", flush=True)
     return 0
 
