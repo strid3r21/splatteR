@@ -87,14 +87,13 @@ export async function fetchScene(sceneId: string): Promise<SceneRecord> {
 
 export async function generateScene(opts: {
   file: File;
-  leftImage?: File | null;
-  rightImage?: File | null;
-  backImage?: File | null;
+  extraImages?: File[];
   backend: string;
   name?: string;
   prompt?: string;
   seed?: number;
   numFrames?: number;
+  orbitRings?: number;
   iterations?: number;
   gpuIndex?: number;
   useVlm?: boolean;
@@ -105,14 +104,13 @@ export async function generateScene(opts: {
 }): Promise<SceneRecord> {
   const form = new FormData();
   form.append("file", opts.file);
-  if (opts.leftImage) form.append("left_image", opts.leftImage);
-  if (opts.rightImage) form.append("right_image", opts.rightImage);
-  if (opts.backImage) form.append("back_image", opts.backImage);
+  for (const img of opts.extraImages ?? []) form.append("extra_images", img);
   form.append("backend", opts.backend);
   if (opts.name) form.append("name", opts.name);
   if (opts.prompt) form.append("prompt", opts.prompt);
   if (opts.seed !== undefined) form.append("seed", String(opts.seed));
   if (opts.numFrames !== undefined) form.append("num_frames", String(opts.numFrames));
+  if (opts.orbitRings !== undefined) form.append("orbit_rings", String(opts.orbitRings));
   if (opts.iterations !== undefined) form.append("iterations", String(opts.iterations));
   if (opts.gpuIndex !== undefined) form.append("gpu_index", String(opts.gpuIndex));
   if (opts.useVlm !== undefined) form.append("use_vlm", String(opts.useVlm));

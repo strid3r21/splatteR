@@ -34,6 +34,7 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
 )
 logger = logging.getLogger("splatter")
+MAX_EXTRA_VIEWS = 7  # main + 7 extras = 8 inputs, SEVA's sparse-view regime (P <= 8)
 
 settings.ensure_dirs()
 storage = SceneStorage(settings.DATA_DIR)
@@ -487,12 +488,14 @@ async def generate_scene(
     left_image: UploadFile | None = File(default=None),
     right_image: UploadFile | None = File(default=None),
     back_image: UploadFile | None = File(default=None),
+    extra_images: list[UploadFile] = File(default=[]),
     backend: str = Form(default=""),
     name: str = Form(default=""),
     prompt: str = Form(default=""),
     seed: int = Form(default=23),
     num_frames: int = Form(default=21),
-    iterations: int = Form(default=1800),
+    orbit_rings: int = Form(default=2),
+    iterations: int = Form(default=3000),
     gpu_index: int = Form(default=0),
     use_vlm: bool = Form(default=False),
     vlm_model: str = Form(default=""),
@@ -536,21 +539,25 @@ async def generate_scene(
     image_path = scene_dir / f"input{ext}"
     image_path.write_bytes(content)
 
-    # Save optional labeled context views (left / right / back)
-    context_views: dict[str, str] = {}
-    for label, upload in (
-        ("left", left_image),
-        ("right", right_image),
-        ("back", back_image),
-    ):
-        if upload is not None and upload.filename:
-            ref_ext = Path(upload.filename).suffix.lower()
-            if ref_ext in {".png", ".jpg", ".jpeg", ".webp"}:
-                ref_bytes = await upload.read()
-                if 0 < len(ref_bytes) <= max_bytes:
-                    ref_path = scene_dir / f"ref_{label}{ref_ext}"
-                    ref_path.write_bytes(ref_bytes)
-                    context_views[label] = str(ref_path)
+    # Save optional extra photos of the subject (any angle). Their camera poses are
+    # estimated jointly with the main photo, so no angle labels are needed. The legacy
+    # left/right/back fields are accepted and treated as extra photos too.
+    extra_views: list[str] = []
+    uploads = [u for u in (left_image, right_image, back_image) if u is not None]
+    uploads.extend(extra_images or [])
+    for upload in uploads:
+        if len(extra_views) >= MAX_EXTRA_VIEWS:
+            break
+        if not upload.filename:
+            continue
+        ref_ext = Path(upload.filename).suffix.lower()
+        if ref_ext not in {".png", ".jpg", ".jpeg", ".webp"}:
+            continue
+        ref_bytes = await upload.read()
+        if 0 < len(ref_bytes) <= max_bytes:
+            ref_path = scene_dir / f"extra_{len(extra_views):02d}{ref_ext}"
+            ref_path.write_bytes(ref_bytes)
+            extra_views.append(str(ref_path))
 
     display_name = name.strip() or Path(original_name).stem
     record = SceneRecord(
@@ -565,8 +572,9 @@ async def generate_scene(
         params={
             "seed": seed,
             "prompt": prompt.strip(),
-            "context_views": context_views,
+            "extra_views": extra_views,
             "num_frames": num_frames,
+            "orbit_rings": orbit_rings,
             "iterations": iterations,
             "gpu_index": gpu_index,
             "use_vlm": use_vlm,

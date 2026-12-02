@@ -78,6 +78,12 @@ RUN pip install open3d && \
     libegl1 libgles2 libgomp1 libosmesa6 \
     && rm -rf /var/lib/apt/lists/*
 
+# VGGT (feed-forward camera pose estimation) registers extra subject photos to the main
+# photo so they can condition SEVA. --no-deps: it pins numpy<2, and its real deps
+# (Pillow, huggingface_hub, einops, safetensors, opencv) are already installed.
+RUN pip install --no-deps git+https://github.com/facebookresearch/vggt.git@a288dd0f14786c93483e45524328726ab7b1b4ce && \
+    python -c "from vggt.models.vggt import VGGT; from vggt.utils.pose_enc import pose_encoding_to_extri_intri; print('VGGT import verified')"
+
 WORKDIR /app
 COPY backend/requirements.txt ./backend/requirements.txt
 RUN pip install -r backend/requirements.txt

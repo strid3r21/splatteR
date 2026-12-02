@@ -21,11 +21,29 @@ from ..config import settings
 from ..models import CameraPreset
 from .base import SplatBackend
 from .gsplat_trainer import train_gsplat_from_orbit
+from .orbit_planner import default_intrinsics, plan_orbit_rings
+from .pose_estimator import register_views, vggt_available
 
 logger = logging.getLogger(__name__)
 
 SEVA_REPO_DIR = Path(os.getenv("SEVA_REPO_DIR", "/opt/stable-virtual-camera"))
 SEVA_RES = 576  # SEVA demo.py default H = W = 576 (center-crop "cover" transform)
+OPENCV_TO_OPENGL = np.diag([1.0, -1.0, -1.0, 1.0]).astype(np.float32)
+
+
+def _square_crop(im: Image.Image, size: int = SEVA_RES) -> Image.Image:
+    """Center-crop to a square and resize to SEVA's generation resolution.
+
+    SEVA center-crops to 576x576 anyway; doing it ourselves keeps every image and
+    intrinsics matrix in one consistent 576x576 pixel grid.
+    """
+    im = im.convert("RGB")
+    side = min(im.size)
+    left = (im.width - side) // 2
+    top = (im.height - side) // 2
+    return im.crop((left, top, left + side, top + side)).resize(
+        (size, size), Image.Resampling.LANCZOS
+    )
 
 
 def _seva_frame_intrinsics(
@@ -63,59 +81,12 @@ def _seva_frame_intrinsics(
     return np.array([[fx, 0.0, cx], [0.0, fy, cy], [0.0, 0.0, 1.0]], dtype=np.float32)
 
 
-def _build_orbit_cameras(
-    num_frames: int,
-    radius: float = 2.0,
-    elevation_deg: float = 5.0,
-    img_w: int = 576,
-    img_h: int = 576,
-    fov_deg: float = 54.0,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Build outside-in 360° orbit camera-to-world matrices (OpenCV) and intrinsics.
-
-    Frame 0 sits at (0, -y, -radius) looking at origin (0, 0, 0) along +Z,
-    then orbits 360° around the subject (left -> behind subjects -> right -> front).
-    """
-    focal = (0.5 * img_w) / math.tan(math.radians(fov_deg) * 0.5)
-    k = np.array(
-        [[focal, 0.0, img_w * 0.5], [0.0, focal, img_h * 0.5], [0.0, 0.0, 1.0]],
-        dtype=np.float32,
-    )
-    ks = np.repeat(k[None, :, :], num_frames, axis=0)
-
-    elev_rad = math.radians(elevation_deg)
-    c2ws: list[np.ndarray] = []
-    up_world = np.array([0.0, -1.0, 0.0], dtype=np.float32)  # OpenCV Y-down
-
-    for i in range(num_frames):
-        theta = (2.0 * math.pi * i) / num_frames
-        cam_x = radius * math.cos(elev_rad) * math.sin(theta)
-        cam_y = -radius * math.sin(elev_rad)
-        cam_z = -radius * math.cos(elev_rad) * math.cos(theta)
-        pos = np.array([cam_x, cam_y, cam_z], dtype=np.float32)
-
-        forward = -pos / (np.linalg.norm(pos) + 1e-8)
-        right = np.cross(forward, up_world)
-        right = right / (np.linalg.norm(right) + 1e-8)
-        down = np.cross(forward, right)
-        down = down / (np.linalg.norm(down) + 1e-8)
-
-        c2w = np.eye(4, dtype=np.float32)
-        c2w[:3, 0] = right
-        c2w[:3, 1] = down
-        c2w[:3, 2] = forward
-        c2w[:3, 3] = pos
-        c2ws.append(c2w)
-
-    return np.stack(c2ws, axis=0), ks
-
-
 class SevaOrbitBackend(SplatBackend):
     """Outside-in 360° orbit via Stability AI SEVA + unified gsplat 3DGS training."""
 
     id = "seva_orbit"
     name = "SEVA 360° Orbit"
-    description = "360° orbit around subjects + gsplat. Supports extra views."
+    description = "Multi-ring orbit around subjects + gsplat. Extra photos improve likeness."
     recommended_vram_gb = 24
     scene_type = "scene"
     default_camera = CameraPreset(
@@ -140,70 +111,158 @@ class SevaOrbitBackend(SplatBackend):
             )
         return True, None
 
-    def _run_seva_orbit(
+    def _prepare_inputs(
         self,
         image_path: Path,
+        extra_views: list[Path],
         work_dir: Path,
-        num_frames: int,
+        gpu_index: int,
+        progress_cb: Any,
+    ) -> tuple[list[Path], np.ndarray, np.ndarray, float, int]:
+        """Square-crop all input photos and give each a camera pose.
+
+        Returns (input_paths, input_c2ws, input_ks, subject_depth, n_extra_requested).
+        The main photo is always index 0 with the identity pose.
+        """
+        staged_dir = work_dir / "staged"
+        staged_dir.mkdir(parents=True, exist_ok=True)
+        staged: list[Path] = []
+        for i, src_path in enumerate([image_path, *extra_views]):
+            try:
+                out = staged_dir / f"view_{i:02d}.png"
+                _square_crop(Image.open(src_path)).save(out)
+                staged.append(out)
+            except Exception as exc:
+                if i == 0:
+                    raise
+                logger.warning("Skipping unreadable extra photo %s: %s", src_path, exc)
+
+        main_k = default_intrinsics(SEVA_RES)
+        if len(staged) == 1:
+            return staged, np.eye(4, dtype=np.float32)[None], main_k[None], 2.0, 0
+
+        if not vggt_available():
+            logger.warning(
+                "%d extra photo(s) supplied but VGGT is not installed; using the main photo only.",
+                len(staged) - 1,
+            )
+            return staged[:1], np.eye(4, dtype=np.float32)[None], main_k[None], 2.0, len(staged) - 1
+
+        if callable(progress_cb):
+            progress_cb(8, f"Estimating camera poses for {len(staged)} photos (VGGT)...")
+        reg = register_views(staged, SEVA_RES, gpu_index=gpu_index)
+        kept = reg.kept
+        logger.info(
+            "Using %d/%d extra photo(s) as SEVA input views (subject depth %.3f)",
+            len(kept) - 1,
+            len(staged) - 1,
+            reg.subject_depth,
+        )
+        return (
+            [staged[i] for i in kept],
+            reg.c2ws[kept],
+            reg.ks[kept],
+            reg.subject_depth,
+            len(staged) - 1,
+        )
+
+    def _run_seva(
+        self,
+        input_paths: list[Path],
+        input_c2ws: np.ndarray,
+        input_ks: np.ndarray,
+        target_c2ws: np.ndarray,
+        target_k: np.ndarray,
+        work_dir: Path,
         seed: int,
         orbit_video_out: Path,
         gpu_index: int = 0,
     ) -> tuple[list[Path], np.ndarray, np.ndarray]:
-        """Run SEVA to generate 360° orbit frames around the input image."""
+        """Run SEVA `img2trajvid`: P posed input photos -> our planned target trajectory.
+
+        All images are 576x576 squares and every K is in that pixel grid, so SEVA's
+        crop transform is the identity and intrinsics need no reconciliation.
+        """
         env = os.environ.copy()
         env.setdefault("HF_HOME", str(settings.CACHE_DIR / "huggingface"))
         env.setdefault("TORCH_HOME", str(settings.CACHE_DIR / "torch"))
         env["CUDA_VISIBLE_DEVICES"] = str(gpu_index)
         env.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
+        # ReconfusionParser scene folder: images/, transforms.json (OpenGL), split file
         data_dir = work_dir / "seva_in"
-        out_dir = work_dir / "seva_out"
-        data_dir.mkdir(parents=True, exist_ok=True)
-        out_dir.mkdir(parents=True, exist_ok=True)
-
-        # SEVA always center-crops its input to a 576x576 square, but writes intrinsics
-        # into transforms.json in the *staged* image's pixel units. Staging the exact
-        # square crop ourselves keeps K, the saved w/h and the rendered frames consistent
-        # (a non-square input previously produced a ~1.5x wrong focal + shifted cy,
-        # which made gsplat converge to garbage at ~9 dB PSNR).
-        src = Image.open(image_path).convert("RGB")
-        side = min(src.size)
-        left = (src.width - side) // 2
-        top = (src.height - side) // 2
-        src = src.crop((left, top, left + side, top + side)).resize(
-            (SEVA_RES, SEVA_RES), Image.Resampling.LANCZOS
+        scene_dir = data_dir / "scene"
+        (scene_dir / "images").mkdir(parents=True, exist_ok=True)
+        frames: list[dict[str, Any]] = []
+        n_in = len(input_paths)
+        all_c2ws = np.concatenate([input_c2ws, target_c2ws], axis=0)
+        all_ks = np.concatenate([input_ks, np.repeat(target_k[None], len(target_c2ws), 0)], 0)
+        for i, (c2w, k) in enumerate(zip(all_c2ws, all_ks)):
+            rel: str | None = None
+            if i < n_in:
+                rel = f"images/input_{i:02d}.png"
+                shutil.copy2(input_paths[i], scene_dir / rel)
+            frames.append(
+                {
+                    "fl_x": float(k[0, 0]),
+                    "fl_y": float(k[1, 1]),
+                    "cx": float(k[0, 2]),
+                    "cy": float(k[1, 2]),
+                    "w": SEVA_RES,
+                    "h": SEVA_RES,
+                    "file_path": rel,
+                    "transform_matrix": (c2w @ OPENCV_TO_OPENGL).tolist(),
+                }
+            )
+        (scene_dir / "transforms.json").write_text(json.dumps({"frames": frames}), encoding="utf-8")
+        (scene_dir / f"train_test_split_{n_in}.json").write_text(
+            json.dumps(
+                {
+                    "train_ids": list(range(n_in)),
+                    "test_ids": list(range(n_in, len(all_c2ws))),
+                }
+            ),
+            encoding="utf-8",
         )
-        src_w, src_h = src.size
-        staged_img = data_dir / "input.png"
-        src.save(staged_img)
 
-        demo_script = SEVA_REPO_DIR / "demo.py"
-        task_name = "img2trajvid_s-prob"
+        task_name = "img2trajvid"
         save_subdir = work_dir.name
-        seva_out_dir = SEVA_REPO_DIR / "work_dirs" / "demo" / task_name / save_subdir
-
+        seva_out_root = SEVA_REPO_DIR / "work_dirs" / "demo" / task_name / save_subdir
+        # SEVA's recommended sparse-view settings (docs/CLI_USAGE.md): two-pass with
+        # trajectory prior + interp-gt chunking. A higher first-pass cfg helps the
+        # single-photo case where most of the orbit is unseen.
         cmd = [
             "python",
-            str(demo_script),
+            str(SEVA_REPO_DIR / "demo.py"),
             "--data_path",
             str(data_dir),
+            "--data_items",
+            "scene",
             "--task",
             task_name,
-            "--T",
-            str(num_frames),
-            "--traj_prior",
-            "orbit",
+            "--num_inputs",
+            str(n_in),
+            "--cfg",
+            "4.0,2.0" if n_in == 1 else "3.0,2.0",
+            "--guider",
+            "1,2",
             "--use_traj_prior",
             "True",
-            "--num_steps",
-            "30",
+            "--chunk_strategy",
+            "interp-gt",
+            "--video_save_fps",
+            "10",
             "--seed",
             str(seed),
             "--save_subdir",
             save_subdir,
         ]
 
-        logger.info("Running SEVA 360° orbit: %s", " ".join(cmd))
+        logger.info(
+            "Running SEVA img2trajvid: %d input view(s) -> %d target views",
+            n_in,
+            len(target_c2ws),
+        )
         proc = subprocess.run(
             cmd,
             cwd=str(SEVA_REPO_DIR),
@@ -212,115 +271,84 @@ class SevaOrbitBackend(SplatBackend):
             text=True,
             check=False,
         )
+        # Move SEVA's outputs into our temp dir so they are cleaned up with it
+        out_dir = work_dir / "seva_out"
+        if seva_out_root.exists():
+            shutil.move(str(seva_out_root), str(out_dir))
         if proc.returncode != 0:
             tail = (proc.stderr or proc.stdout or "").strip()[-1800:]
-            raise RuntimeError(f"SEVA orbit generation failed (exit {proc.returncode}): {tail}")
+            raise RuntimeError(f"SEVA generation failed (exit {proc.returncode}): {tail}")
+        if not out_dir.exists():
+            raise RuntimeError(f"SEVA finished but produced no output in {seva_out_root}.")
 
-        # Locate rendered orbit video from SEVA's work_dirs output
-        search_root = seva_out_dir if seva_out_dir.exists() else out_dir
-        all_mp4s = sorted(search_root.rglob("*.mp4"))
-        # Prefer the generated orbit (samples-rgb.mp4) over the 1-frame input.mp4
-        mp4s = [p for p in all_mp4s if "samples-rgb" in p.name] or [
-            p for p in all_mp4s if p.stem != "input"
-        ] or all_mp4s
+        all_mp4s = sorted(out_dir.rglob("*.mp4"))
+        mp4s = [p for p in all_mp4s if p.name == "samples-rgb.mp4" and "first-pass" not in p.parts]
+        mp4s = mp4s or [p for p in all_mp4s if "samples-rgb" in p.name] or all_mp4s
         if mp4s:
             shutil.copy2(mp4s[0], orbit_video_out)
 
-        # Primary path: load EXACT frames, c2ws, and intrinsics directly from SEVA's transforms.json
-        # IMPORTANT: SEVA's demo.py converts c2ws from OpenCV -> OpenGL right before saving
-        # transforms.json (`c2ws = c2ws @ diag(1, -1, -1, 1)`), so we MUST flip Y & Z back
-        # to OpenCV convention (+X right, +Y down, +Z forward) for gsplat!
-        opengl_to_opencv = np.diag([1.0, -1.0, -1.0, 1.0]).astype(np.float32)
-
+        # SEVA writes transforms.json (OpenGL c2w) mapping every saved image (inputs +
+        # generated targets) to its camera; convert back to OpenCV for gsplat.
         frame_paths: list[Path] = []
         c2w_rows: list[np.ndarray] = []
         k_rows: list[np.ndarray] = []
+        tf_files = sorted(out_dir.rglob("transforms.json"))
+        if tf_files:
+            tf_path = tf_files[0]
+            meta = json.loads(tf_path.read_text(encoding="utf-8"))
+            for f in meta.get("frames", []):
+                rel = f.get("file_path")
+                mat = f.get("transform_matrix")
+                if not rel or mat is None:
+                    continue
+                img_file = (tf_path.parent / rel).resolve()
+                if not img_file.exists():
+                    continue
+                c2w = np.array(mat, dtype=np.float32)
+                if c2w.shape == (3, 4):
+                    c2w = np.vstack([c2w, np.array([[0, 0, 0, 1]], dtype=np.float32)])
+                with Image.open(img_file) as im_check:
+                    actual_wh = im_check.size
+                frame_paths.append(img_file)
+                c2w_rows.append(c2w @ OPENCV_TO_OPENGL)  # diag(1,-1,-1,1) is its own inverse
+                k_rows.append(_seva_frame_intrinsics(f, (SEVA_RES, SEVA_RES), actual_wh))
 
-        transforms_files = sorted(search_root.rglob("transforms*.json"))
-        if transforms_files:
-            tf_path = transforms_files[0]
-            try:
-                meta = json.loads(tf_path.read_text(encoding="utf-8"))
-                for f in meta.get("frames", []):
-                    rel = f.get("file_path")
-                    mat = f.get("transform_matrix")
-                    if not rel or mat is None:
-                        continue
-                    img_file = (tf_path.parent / rel).resolve()
-                    if not img_file.exists():
-                        continue
-                    c2w = np.array(mat, dtype=np.float32)
-                    if c2w.shape == (3, 4):
-                        c2w = np.vstack([c2w, np.array([[0, 0, 0, 1]], dtype=np.float32)])
-                    # Convert SEVA's saved OpenGL camera back to OpenCV (+Z forward, +Y down)
-                    c2w = c2w @ opengl_to_opencv
-
-                    with Image.open(img_file) as im_check:
-                        actual_w, actual_h = im_check.size
-                    k = _seva_frame_intrinsics(f, (src_w, src_h), (actual_w, actual_h))
-                    frame_paths.append(img_file)
-                    c2w_rows.append(c2w)
-                    k_rows.append(k)
-                logger.info(
-                    "Loaded %d exact OpenCV-converted posed frames from SEVA transforms.json (%s)",
-                    len(frame_paths),
-                    tf_path,
-                )
-            except Exception as exc:
-                logger.warning("Failed to parse SEVA transforms.json: %s", exc)
-                frame_paths, c2w_rows, k_rows = [], [], []
-
-        if len(frame_paths) >= 4:
-            c2ws = np.stack(c2w_rows, axis=0)
-            ks = np.stack(k_rows, axis=0)
-        else:
-            # Fallback if transforms.json was absent
-            frame_paths = sorted(
-                [
-                    p
-                    for p in search_root.rglob("*.png")
-                    if "samples-rgb" in str(p).lower()
-                    or "sample" in str(p).lower()
-                    or "frame" in str(p).lower()
-                ]
+        if len(frame_paths) < len(all_c2ws):
+            # Fall back to our own planned poses: input/ then samples-rgb/ in order
+            inputs = sorted((p for p in out_dir.rglob("*.png") if p.parent.name == "input"))
+            samples = sorted(
+                p
+                for p in out_dir.rglob("*.png")
+                if p.parent.name == "samples-rgb" and "first-pass" not in p.parts
             )
-            if len(frame_paths) < 4 and mp4s:
-                frames_dir = work_dir / "extracted_frames"
-                frames_dir.mkdir(parents=True, exist_ok=True)
-                subprocess.run(
-                    ["ffmpeg", "-y", "-i", str(mp4s[0]), str(frames_dir / "frame_%04d.png")],
-                    capture_output=True,
-                    check=True,
-                )
-                frame_paths = sorted(frames_dir.glob("frame_*.png"))
-
-            if len(frame_paths) < 4:
+            if len(inputs) != n_in or len(samples) != len(target_c2ws):
                 raise RuntimeError(
-                    f"SEVA finished but fewer than 4 orbit frames were found in {search_root}."
+                    f"SEVA output mismatch: {len(inputs)} inputs / {len(samples)} targets, "
+                    f"expected {n_in} / {len(target_c2ws)}."
                 )
+            frame_paths = [*inputs, *samples]
+            c2w_rows = list(all_c2ws)
+            k_rows = list(all_ks)
+            logger.info("Using planned poses for %d SEVA frames", len(frame_paths))
+        else:
+            logger.info("Loaded %d posed frames from SEVA transforms.json", len(frame_paths))
 
-            sample_im = Image.open(frame_paths[0])
-            fw, fh = sample_im.size
-            c2ws, ks = _build_orbit_cameras(
-                num_frames=len(frame_paths), radius=2.0, elevation_deg=5.0, img_w=fw, img_h=fh
-            )
+        c2ws = np.stack(c2w_rows, axis=0).astype(np.float32)
+        ks = np.stack(k_rows, axis=0).astype(np.float32)
 
-        # Center the scene around SEVA's triangulated camera lookat point so the 3D viewer
-        # orbits cleanly around the subjects at (0, 0, 0).
+        # Center the world on the point all cameras look at so the viewer orbits it
         origins = c2ws[:, :3, 3]
         viewdirs = c2ws[:, :3, 2]
         viewdirs = viewdirs / (np.linalg.norm(viewdirs, axis=-1, keepdims=True) + 1e-8)
         eye = np.eye(3, dtype=np.float32)[None, :, :]
         proj = eye - viewdirs[:, :, None] * viewdirs[:, None, :]
-        lhs = proj.sum(axis=0)
-        rhs = (proj @ origins[:, :, None]).sum(axis=0)[:, 0]
         try:
-            lookat_center = np.linalg.lstsq(lhs, rhs, rcond=None)[0].astype(np.float32)
+            lookat_center = np.linalg.lstsq(
+                proj.sum(axis=0), (proj @ origins[:, :, None]).sum(axis=0)[:, 0], rcond=None
+            )[0].astype(np.float32)
         except Exception:
             lookat_center = origins.mean(axis=0).astype(np.float32)
-
-        c2ws = c2ws.copy()
-        c2ws[:, :3, 3] = c2ws[:, :3, 3] - lookat_center[None, :]
+        c2ws[:, :3, 3] -= lookat_center[None, :]
 
         return frame_paths, c2ws, ks
 
@@ -337,48 +365,45 @@ class SevaOrbitBackend(SplatBackend):
         params = params or {}
         progress_cb = params.get("_progress_cb")
         seed = int(params.get("seed", 23))
-        num_frames = max(12, min(48, int(params.get("num_frames", 21))))
-        iterations = max(600, min(4000, int(params.get("iterations", 1800))))
+        frames_per_ring = max(12, min(40, int(params.get("num_frames", 21))))
+        num_rings = max(1, min(3, int(params.get("orbit_rings", 2))))
+        iterations = max(600, min(8000, int(params.get("iterations", 3000))))
         gpu_index = int(params.get("gpu_index", 0))
+        extra_views = [Path(p) for p in (params.get("extra_views") or []) if Path(p).exists()]
 
         orbit_video_out = output_ply_path.parent / "orbit.mp4"
 
         with tempfile.TemporaryDirectory(prefix="splatter_seva_") as tmp_dir:
             work_dir = Path(tmp_dir)
+            input_paths, input_c2ws, input_ks, subject_depth, n_extra = self._prepare_inputs(
+                image_path, extra_views, work_dir, gpu_index, progress_cb
+            )
+            n_inputs = len(input_paths)
+            target_c2ws = plan_orbit_rings(subject_depth, frames_per_ring, num_rings)
+
             if callable(progress_cb):
-                progress_cb(15, f"Generating {num_frames}-frame 360° orbit with SEVA...")
-            frame_paths, c2ws, ks = self._run_seva_orbit(
-                image_path=image_path,
+                progress_cb(
+                    15,
+                    f"Generating {len(target_c2ws)} orbit views ({num_rings} ring"
+                    f"{'s' if num_rings > 1 else ''}, {n_inputs} input photo"
+                    f"{'s' if n_inputs > 1 else ''}) with SEVA...",
+                )
+            frame_paths, c2ws, ks = self._run_seva(
+                input_paths=input_paths,
+                input_c2ws=input_c2ws,
+                input_ks=input_ks,
+                target_c2ws=target_c2ws,
+                target_k=input_ks[0],
                 work_dir=work_dir,
-                num_frames=num_frames,
                 seed=seed,
                 orbit_video_out=orbit_video_out,
                 gpu_index=gpu_index,
             )
-
-            # Incorporate any user-supplied labeled reference views (left/right/back)
-            # at their corresponding orbit angles to anchor gsplat reconstruction.
-            context_views = params.get("context_views")
-            if isinstance(context_views, dict) and context_views:
-                angle_map = {"right": 90.0, "back": 180.0, "left": 270.0}
-                sample_im = Image.open(frame_paths[0])
-                fw, fh = sample_im.size
-                extra_frames: list[Path] = []
-                extra_c2ws: list[np.ndarray] = []
-                extra_ks: list[np.ndarray] = []
-                for label, path_str in context_views.items():
-                    deg = angle_map.get(label)
-                    ref_p = Path(path_str)
-                    if deg is None or not ref_p.exists():
-                        continue
-                    idx_approx = int(round((deg / 360.0) * len(frame_paths))) % len(frame_paths)
-                    extra_frames.append(ref_p)
-                    extra_c2ws.append(c2ws[idx_approx])
-                    extra_ks.append(ks[idx_approx])
-                if extra_frames:
-                    frame_paths = list(frame_paths) + extra_frames
-                    c2ws = np.concatenate([c2ws, np.stack(extra_c2ws, axis=0)], axis=0)
-                    ks = np.concatenate([ks, np.stack(extra_ks, axis=0)], axis=0)
+            vlm_meta = params.get("_vlm_meta")
+            if isinstance(vlm_meta, dict):
+                vlm_meta["seva_input_views"] = n_inputs
+                vlm_meta["seva_extra_photos_dropped"] = n_extra - (n_inputs - 1)
+                vlm_meta["seva_orbit_rings"] = num_rings
 
             # Optional VLM multi-view consistency critic before gsplat training
             frame_weights: list[float] | None = None
@@ -400,7 +425,10 @@ class SevaOrbitBackend(SplatBackend):
                         model_override=vlm_model,
                     )
                     if scores:
-                        frame_weights = [scores.get(i, 0.85) for i in range(len(frame_paths))]
+                        frame_weights = [
+                            1.0 if i < n_inputs else scores.get(i, 0.85)
+                            for i in range(len(frame_paths))
+                        ]
                         dropped = sum(1 for w in frame_weights if w < 0.25)
                         logger.info(
                             "VLM frame critic scored %d frames (dropped %d low-quality frames)",
@@ -456,6 +484,7 @@ class SevaOrbitBackend(SplatBackend):
                 progress_cb=progress_cb,
                 frame_weights=frame_weights,
                 init_sharp_ply=sharp_init_ply,
+                anchor_views=list(range(n_inputs)),
             )
 
             # Export exact viewer camera pose matching SEVA frame 0 so the 3D viewer

@@ -2,15 +2,16 @@ import React, { useEffect, useRef, useState } from "react";
 import { CheckCircle2, Cpu, Loader2, Sparkles, Upload, AlertCircle } from "lucide-react";
 import type { BackendInfo, GpuInfo, VlmStatus } from "../types";
 
+const MAX_EXTRA_PHOTOS = 7;
+
 export interface GenerateOptions {
   file: File;
-  leftImage: File | null;
-  rightImage: File | null;
-  backImage: File | null;
+  extraImages: File[];
   name: string;
   prompt: string;
   seed: number;
   numFrames: number;
+  orbitRings: number;
   iterations: number;
   gpuIndex: number;
   useVlm: boolean;
@@ -40,20 +41,17 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
   isSubmitting,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const leftInputRef = useRef<HTMLInputElement | null>(null);
-  const rightInputRef = useRef<HTMLInputElement | null>(null);
-  const backInputRef = useRef<HTMLInputElement | null>(null);
+  const extraInputRef = useRef<HTMLInputElement | null>(null);
 
   const [file, setFile] = useState<File | null>(null);
-  const [leftImage, setLeftImage] = useState<File | null>(null);
-  const [rightImage, setRightImage] = useState<File | null>(null);
-  const [backImage, setBackImage] = useState<File | null>(null);
+  const [extraImages, setExtraImages] = useState<File[]>([]);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [sceneName, setSceneName] = useState("");
   const [prompt, setPrompt] = useState("");
   const [seed, setSeed] = useState(23);
   const [numFrames, setNumFrames] = useState(21);
-  const [iterations, setIterations] = useState(1800);
+  const [orbitRings, setOrbitRings] = useState(2);
+  const [iterations, setIterations] = useState(3000);
   const [gpuIndex, setGpuIndex] = useState(0);
   const [useVlm, setUseVlm] = useState(false);
   const [vlmModel, setVlmModel] = useState("");
@@ -106,13 +104,12 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
     if (!file || !canGenerate) return;
     await onGenerate({
       file,
-      leftImage,
-      rightImage,
-      backImage,
+      extraImages,
       name: sceneName.trim(),
       prompt: prompt.trim(),
       seed,
       numFrames,
+      orbitRings,
       iterations,
       gpuIndex,
       useVlm: Boolean(vlm?.configured && useVlm),
@@ -173,81 +170,48 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
       <details className="context-accordion">
         <summary>
           Extra Views &amp; Context{" "}
-          {(leftImage || rightImage || backImage || prompt.trim()) && (
+          {(extraImages.length > 0 || prompt.trim()) && (
             <span className="mini-tag">Active</span>
           )}
         </summary>
 
-        <div className="ref-views-grid">
-          <div className="ref-slot" onClick={() => leftInputRef.current?.click()}>
-            <input
-              ref={leftInputRef}
-              type="file"
-              accept="image/png,image/jpeg,image/webp"
-              hidden
-              onChange={(e) => setLeftImage(e.target.files?.[0] ?? null)}
-            />
-            <span className="ref-label">Left View</span>
-            <span className="ref-file">{leftImage ? leftImage.name : "+ Add"}</span>
-            {leftImage && (
-              <button
-                type="button"
-                className="ref-clear"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setLeftImage(null);
-                }}
-              >
-                ×
-              </button>
-            )}
-          </div>
-
-          <div className="ref-slot" onClick={() => rightInputRef.current?.click()}>
-            <input
-              ref={rightInputRef}
-              type="file"
-              accept="image/png,image/jpeg,image/webp"
-              hidden
-              onChange={(e) => setRightImage(e.target.files?.[0] ?? null)}
-            />
-            <span className="ref-label">Right View</span>
-            <span className="ref-file">{rightImage ? rightImage.name : "+ Add"}</span>
-            {rightImage && (
-              <button
-                type="button"
-                className="ref-clear"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setRightImage(null);
-                }}
-              >
-                ×
-              </button>
-            )}
-          </div>
-
-          <div className="ref-slot" onClick={() => backInputRef.current?.click()}>
-            <input
-              ref={backInputRef}
-              type="file"
-              accept="image/png,image/jpeg,image/webp"
-              hidden
-              onChange={(e) => setBackImage(e.target.files?.[0] ?? null)}
-            />
-            <span className="ref-label">Back View</span>
-            <span className="ref-file">{backImage ? backImage.name : "+ Add"}</span>
-            {backImage && (
-              <button
-                type="button"
-                className="ref-clear"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setBackImage(null);
-                }}
-              >
-                ×
-              </button>
+        <div className="field-group">
+          <label>Extra Photos of the Subject (optional, up to {MAX_EXTRA_PHOTOS})</label>
+          <p className="field-hint">
+            Any angle: 3/4 views, profiles, face close-ups. Camera poses are estimated
+            automatically and the photos guide SEVA so the subject keeps their likeness.
+          </p>
+          <input
+            ref={extraInputRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp"
+            multiple
+            hidden
+            onChange={(e) => {
+              const picked = Array.from(e.target.files ?? []);
+              setExtraImages((prev) => [...prev, ...picked].slice(0, MAX_EXTRA_PHOTOS));
+              e.target.value = "";
+            }}
+          />
+          <div className="ref-views-grid">
+            {extraImages.map((img, idx) => (
+              <div className="ref-slot" key={`${img.name}-${idx}`}>
+                <span className="ref-label">Photo {idx + 2}</span>
+                <span className="ref-file">{img.name}</span>
+                <button
+                  type="button"
+                  className="ref-clear"
+                  onClick={() => setExtraImages((prev) => prev.filter((_, i) => i !== idx))}
+                >
+                  ×
+                </button>
+              </div>
+            ))}
+            {extraImages.length < MAX_EXTRA_PHOTOS && (
+              <div className="ref-slot" onClick={() => extraInputRef.current?.click()}>
+                <span className="ref-label">Add Photos</span>
+                <span className="ref-file">+ Add</span>
+              </div>
             )}
           </div>
         </div>
@@ -316,14 +280,29 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
         <div className="extra-options">
           <div className="field-row">
             <div className="field-group" style={{ flex: 1 }}>
-              <label htmlFor="frames-select">360° Orbit Frames</label>
+              <label htmlFor="rings-select">Orbit Rings (camera heights)</label>
+              <select
+                id="rings-select"
+                value={orbitRings}
+                onChange={(e) => setOrbitRings(Number(e.target.value))}
+              >
+                <option value={1}>1 ring · eye level (fastest)</option>
+                <option value={2}>2 rings · eye level + 28° above (recommended)</option>
+                <option value={3}>3 rings · adds 12° below (slowest)</option>
+              </select>
+            </div>
+          </div>
+          <div className="field-row">
+            <div className="field-group" style={{ flex: 1 }}>
+              <label htmlFor="frames-select">Frames per Ring</label>
               <select
                 id="frames-select"
                 value={numFrames}
                 onChange={(e) => setNumFrames(Number(e.target.value))}
               >
-                <option value={21}>21 frames (balanced)</option>
-                <option value={32}>32 frames (dense · 3090)</option>
+                <option value={16}>16 (fast)</option>
+                <option value={21}>21 (balanced)</option>
+                <option value={32}>32 (dense)</option>
               </select>
             </div>
             <div className="field-group" style={{ flex: 1 }}>
@@ -333,11 +312,14 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
                 value={iterations}
                 onChange={(e) => setIterations(Number(e.target.value))}
               >
-                <option value={1200}>1200 (fast)</option>
-                <option value={1800}>1800 (balanced)</option>
-                <option value={2500}>2500 (high quality)</option>
+                <option value={2000}>2000 (fast)</option>
+                <option value={3000}>3000 (balanced)</option>
+                <option value={4500}>4500 (high quality)</option>
               </select>
             </div>
+          </div>
+          <div className="field-hint">
+            ~{orbitRings * numFrames} generated views. SEVA time grows with the view count.
           </div>
           <div className="field-group">
             <label htmlFor="seed-seva-input">Random Seed</label>

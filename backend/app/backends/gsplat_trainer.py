@@ -183,6 +183,7 @@ def train_gsplat_from_orbit(
     progress_cb: Any = None,
     frame_weights: list[float] | None = None,
     init_sharp_ply: Path | None = None,
+    anchor_views: list[int] | None = None,
 ) -> float:
     """Optimize a unified 3D Gaussian Splat .ply from posed orbit frames via gsplat.
 
@@ -343,6 +344,11 @@ def train_gsplat_from_orbit(
     else:
         w_arr = np.ones(n_views, dtype=np.float32)
 
+    # Real photos (main + registered extras) are never filtered out
+    anchors = [i for i in (anchor_views or [0]) if 0 <= i < n_views] or [0]
+    for i in anchors:
+        w_arr[i] = max(w_arr[i], 1.0)
+
     sample_probs = w_arr / w_arr.sum()
     sample_rng = np.random.default_rng(123)
 
@@ -359,9 +365,9 @@ def train_gsplat_from_orbit(
 
     last_loss = 0.0
     for step in range(iterations):
-        # Slightly oversample view 0 (the real input photo) to anchor scene fidelity
+        # Oversample the real photos (main + extras) to anchor fidelity and likeness
         if step % 5 == 0:
-            v_idx = 0
+            v_idx = anchors[(step // 5) % len(anchors)]
         else:
             v_idx = int(sample_rng.choice(n_views, p=sample_probs))
 

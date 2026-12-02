@@ -104,14 +104,13 @@ export const App: React.FC = () => {
     try {
       const created = await generateScene({
         file: opts.file,
-        leftImage: opts.leftImage,
-        rightImage: opts.rightImage,
-        backImage: opts.backImage,
+        extraImages: opts.extraImages,
         backend: selectedBackend,
         name: opts.name,
         prompt: opts.prompt,
         seed: opts.seed,
         numFrames: opts.numFrames,
+        orbitRings: opts.orbitRings,
         iterations: opts.iterations,
         gpuIndex: opts.gpuIndex,
         useVlm: opts.useVlm,
