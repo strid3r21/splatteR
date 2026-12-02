@@ -1262,3 +1262,64 @@ a.toolbar-btn {
 .text-link:hover {
   color: var(--text-0);
 }
+
+/* Side-by-side compare */
+.compare-shell {
+  display: flex;
+  flex-direction: column;
+}
+
+.compare-panes {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+  height: 100%;
+}
+
+.compare-pane {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.compare-pane .viewer-canvas-mount {
+  position: absolute;
+  inset: 0;
+}
+
+.compare-right {
+  border-left: 2px solid var(--border-strong);
+}
+
+.compare-label {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  max-width: calc(100% - 24px);
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 11px;
+  font-size: 12.5px;
+  background: rgba(16, 20, 29, 0.78);
+  backdrop-filter: blur(8px);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  pointer-events: none;
+  z-index: 5;
+}
+
+.compare-hint {
+  margin-left: 8px;
+  font-weight: 400;
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--accent);
+}
+
+.icon-btn.active {
+  color: var(--accent);
+  border-color: var(--accent);
+}

@@ -4,6 +4,7 @@ import {
   Ban,
   CheckCircle2,
   Clock,
+  Columns2,
   Download,
   FileText,
   Loader2,
@@ -21,6 +22,8 @@ interface GalleryPanelProps {
   onDelete: (sceneId: string) => void;
   onCancel: (sceneId: string) => void;
   onRetry: (scene: SceneRecord) => void;
+  compareIds: string[];
+  onToggleCompare: (scene: SceneRecord) => void;
 }
 
 export const GalleryPanel: React.FC<GalleryPanelProps> = ({
@@ -30,11 +33,16 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
   onDelete,
   onCancel,
   onRetry,
+  compareIds,
+  onToggleCompare,
 }) => {
   return (
     <div className="panel-section gallery-section">
       <div className="section-label">
         Gallery ({scenes.length})
+        {compareIds.length === 1 && (
+          <span className="compare-hint">Pick one more splat to compare</span>
+        )}
       </div>
 
       {scenes.length === 0 ? (
@@ -123,6 +131,20 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
                         <RotateCcw size={14} />
                       </button>
                     )}
+                  {scene.status === "completed" && scene.ply_url && (
+                    <button
+                      type="button"
+                      className={`icon-btn ${compareIds.includes(scene.id) ? "active" : ""}`}
+                      title={
+                        compareIds.includes(scene.id)
+                          ? "Remove from side-by-side compare"
+                          : "Compare side by side (pick 2)"
+                      }
+                      onClick={() => onToggleCompare(scene)}
+                    >
+                      <Columns2 size={14} />
+                    </button>
+                  )}
                   <a
                     href={sceneDiagnosticsUrl(scene.id)}
                     download

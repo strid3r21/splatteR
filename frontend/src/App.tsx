@@ -26,6 +26,7 @@ import { AdminUsersModal } from "./components/AdminUsersModal";
 import { GalleryPanel } from "./components/GalleryPanel";
 import { LoginScreen } from "./components/LoginScreen";
 import { SplatViewer } from "./components/SplatViewer";
+import { CompareViewer } from "./components/CompareViewer";
 import { UploadPanel, type GenerateOptions } from "./components/UploadPanel";
 import { VideoSplatPlayer } from "./components/VideoSplatPlayer";
 import type { SceneRecord, SystemInfo, UserInfo } from "./types";
@@ -39,6 +40,12 @@ export const App: React.FC = () => {
   const [selectedBackend, setSelectedBackend] = useState<string>("seva_orbit");
   const [scenes, setScenes] = useState<SceneRecord[]>([]);
   const [selectedSceneId, setSelectedSceneId] = useState<string | null>(null);
+  // Up to two completed splat scenes picked for the side-by-side compare view
+  const [compareIds, setCompareIds] = useState<string[]>([]);
+  const toggleCompare = (scene: SceneRecord) =>
+    setCompareIds((ids) =>
+      ids.includes(scene.id) ? ids.filter((i) => i !== scene.id) : [...ids, scene.id].slice(-2)
+    );
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [retrySource, setRetrySource] = useState<SceneRecord | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
@@ -223,6 +230,11 @@ export const App: React.FC = () => {
   }
 
   const selectedScene = scenes.find((s) => s.id === selectedSceneId) ?? null;
+  const comparePair = compareIds
+    .map((id) => scenes.find((s) => s.id === id))
+    .filter((s): s is SceneRecord => Boolean(s && s.status === "completed" && s.ply_url));
+  const compareScenes =
+    comparePair.length === 2 ? ([comparePair[0], comparePair[1]] as [SceneRecord, SceneRecord]) : null;
 
   const gpuSummary = () => {
     if (!system) return "Connecting...";
@@ -326,16 +338,23 @@ export const App: React.FC = () => {
             <GalleryPanel
               scenes={scenes}
               selectedSceneId={selectedSceneId}
-              onSelect={(s) => setSelectedSceneId(s.id)}
+              onSelect={(s) => {
+                setSelectedSceneId(s.id);
+                if (compareScenes) setCompareIds([]); // picking a scene leaves compare view
+              }}
               onDelete={(id) => void handleDelete(id)}
               onCancel={(id) => void handleCancel(id)}
               onRetry={handleStartRetry}
+              compareIds={compareIds}
+              onToggleCompare={toggleCompare}
             />
           </aside>
         )}
 
         <main className="viewport-area">
-          {selectedScene?.kind === "video" &&
+          {compareScenes ? (
+            <CompareViewer scenes={compareScenes} onClose={() => setCompareIds([])} />
+          ) : selectedScene?.kind === "video" &&
           selectedScene.status === "completed" &&
           selectedScene.video_url ? (
             <VideoSplatPlayer key={selectedScene.id} scene={selectedScene} />
