@@ -7,9 +7,11 @@ import {
   Columns2,
   Download,
   FileText,
+  LayoutGrid,
   Loader2,
   RotateCcw,
   Square,
+  Star,
   Trash2,
 } from "lucide-react";
 import type { SceneRecord } from "../types";
@@ -24,7 +26,11 @@ interface GalleryPanelProps {
   onRetry: (scene: SceneRecord) => void;
   compareIds: string[];
   onToggleCompare: (scene: SceneRecord) => void;
+  onOpenAll: () => void;
+  onToggleFavorite: (scene: SceneRecord) => void;
 }
+
+const RECENT_COUNT = 5;
 
 export const GalleryPanel: React.FC<GalleryPanelProps> = ({
   scenes,
@@ -35,13 +41,27 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
   onRetry,
   compareIds,
   onToggleCompare,
+  onOpenAll,
+  onToggleFavorite,
 }) => {
+  // Most recent runs, plus anything still queued/running so active jobs never vanish
+  const recent = scenes.slice(0, RECENT_COUNT);
+  const active = scenes
+    .slice(RECENT_COUNT)
+    .filter((s) => s.status === "queued" || s.status === "running" || s.id === selectedSceneId);
+  const shown = [...recent, ...active];
   return (
     <div className="panel-section gallery-section">
-      <div className="section-label">
-        Gallery ({scenes.length})
+      <div className="section-label gallery-label">
+        <span>Recent</span>
         {compareIds.length === 1 && (
           <span className="compare-hint">Pick one more splat to compare</span>
+        )}
+        {scenes.length > 0 && (
+          <button type="button" className="secondary-btn gallery-all-btn" onClick={onOpenAll} title="Open the full gallery">
+            <LayoutGrid size={13} />
+            <span>All ({scenes.length})</span>
+          </button>
         )}
       </div>
 
@@ -51,7 +71,7 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
         </div>
       ) : (
         <div className="gallery-list">
-          {scenes.map((scene) => {
+          {shown.map((scene) => {
             const active = scene.id === selectedSceneId;
             return (
               <div
@@ -145,6 +165,14 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
                       <Columns2 size={14} />
                     </button>
                   )}
+                  <button
+                    type="button"
+                    className={`icon-btn fav-btn ${scene.favorite ? "on" : ""}`}
+                    title={scene.favorite ? "Remove from favourites" : "Add to favourites"}
+                    onClick={() => onToggleFavorite(scene)}
+                  >
+                    <Star size={14} fill={scene.favorite ? "currentColor" : "none"} />
+                  </button>
                   <a
                     href={sceneDiagnosticsUrl(scene.id)}
                     download

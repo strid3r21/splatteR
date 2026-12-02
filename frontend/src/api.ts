@@ -235,6 +235,19 @@ export async function importPlyFile(file: File, name?: string): Promise<SceneRec
   return res.json();
 }
 
+export async function updateScene(
+  sceneId: string,
+  patch: { name?: string; favorite?: boolean }
+): Promise<SceneRecord> {
+  const res = await fetch(`/api/scenes/${encodeURIComponent(sceneId)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  });
+  if (!res.ok) throw new Error(await parseError(res));
+  return res.json();
+}
+
 export async function deleteScene(sceneId: string): Promise<void> {
   const res = await fetch(`/api/scenes/${encodeURIComponent(sceneId)}`, {
     method: "DELETE",

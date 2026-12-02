@@ -19,6 +19,9 @@ class SceneStorage:
         self._scenes_dir = self._data_dir / "scenes"
         self._lock = threading.Lock()
         self._scenes_dir.mkdir(parents=True, exist_ok=True)
+        # User edits (rename, favourite) win over a running job's copy of the record,
+        # which it keeps re-saving with progress updates.
+        self._user_fields: dict[str, dict[str, object]] = {}
 
     def scene_dir(self, scene_id: str) -> Path:
         path = self._scenes_dir / scene_id
@@ -30,6 +33,8 @@ class SceneStorage:
 
     def save(self, record: SceneRecord) -> None:
         with self._lock:
+            for key, value in self._user_fields.get(record.id, {}).items():
+                setattr(record, key, value)
             self.scene_dir(record.id)
             meta_path = self._meta_path(record.id)
             tmp_path = meta_path.with_suffix(".json.tmp")
@@ -66,8 +71,19 @@ class SceneStorage:
         records.sort(key=lambda r: r.created_at, reverse=True)
         return records
 
+    def update_user_fields(self, scene_id: str, **fields: object) -> SceneRecord | None:
+        """Apply user edits (name/favorite) now and to every later save of this scene."""
+        record = self.get(scene_id)
+        if record is None:
+            return None
+        with self._lock:
+            self._user_fields.setdefault(scene_id, {}).update(fields)
+        self.save(record)
+        return self.get(scene_id)
+
     def delete(self, scene_id: str) -> bool:
         with self._lock:
+            self._user_fields.pop(scene_id, None)
             target = self._scenes_dir / scene_id
             if not target.exists():
                 return False

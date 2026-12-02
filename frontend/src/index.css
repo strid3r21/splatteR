@@ -1652,3 +1652,259 @@ a.toolbar-btn {
     opacity: 1;
   }
 }
+
+/* ---------- Gallery: sidebar "Recent" header + full gallery modal ---------- */
+.gallery-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.gallery-all-btn {
+  margin-left: auto;
+  padding: 4px 9px;
+  font-size: 11.5px;
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.fav-btn.on,
+.gm-star.on {
+  color: #fbbf24;
+}
+
+.secondary-btn.danger {
+  color: #fca5a5;
+  border-color: rgba(248, 113, 113, 0.45);
+}
+
+.secondary-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.gallery-modal {
+  max-width: min(1180px, 96vw);
+  width: 96vw;
+  max-height: 90vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.gm-count {
+  color: var(--text-2);
+  font-weight: 400;
+  font-size: 12px;
+}
+
+.gm-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.gm-toolbar select {
+  background: var(--bg-2);
+  color: var(--text-0);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  padding: 6px 8px;
+  font-size: 12.5px;
+}
+
+.gm-search {
+  flex: 1 1 220px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--bg-2);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  padding: 0 9px;
+  color: var(--text-2);
+}
+
+.gm-search input {
+  flex: 1;
+  background: transparent;
+  border: none;
+  outline: none;
+  color: var(--text-0);
+  padding: 7px 0;
+  font-size: 13px;
+}
+
+.gm-kind {
+  margin: 0;
+}
+
+.gm-kind button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 10px;
+}
+
+.gm-bulkbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+  background: rgba(56, 189, 248, 0.08);
+  border: 1px solid rgba(56, 189, 248, 0.3);
+  border-radius: 8px;
+  font-size: 12.5px;
+}
+
+.gm-grid {
+  flex: 1;
+  overflow-y: auto;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 10px;
+  padding: 2px;
+}
+
+.gm-card {
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  transition: border-color 0.15s, transform 0.15s;
+}
+
+.gm-card:hover {
+  border-color: var(--border-strong);
+}
+
+.gm-card.active {
+  border-color: var(--accent);
+}
+
+.gm-card.picked {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.35) inset;
+}
+
+.gm-thumb {
+  position: relative;
+  aspect-ratio: 16 / 10;
+  background: var(--bg-3);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.gm-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.gm-kind-badge {
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  background: rgba(16, 20, 29, 0.8);
+  border-radius: 6px;
+  padding: 3px 5px;
+  display: inline-flex;
+  color: var(--text-1, #9aa4b2);
+}
+
+.gm-star {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  background: rgba(16, 20, 29, 0.75);
+  border: none;
+  border-radius: 999px;
+  padding: 5px;
+  display: inline-flex;
+  color: var(--text-1, #9aa4b2);
+  cursor: pointer;
+}
+
+.gm-check {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  width: 18px;
+  height: 18px;
+  accent-color: var(--accent);
+  pointer-events: none;
+}
+
+.gm-body {
+  padding: 8px 9px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.gm-name {
+  font-weight: 600;
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.gm-rename {
+  width: 100%;
+  background: var(--bg-1);
+  color: var(--text-0);
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  padding: 3px 6px;
+  font-size: 13px;
+}
+
+.gm-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+}
+
+.gm-sub {
+  color: var(--text-2);
+  justify-content: space-between;
+}
+
+.gm-actions {
+  display: flex;
+  gap: 2px;
+  margin-top: 2px;
+  border-top: 1px solid var(--border);
+  padding-top: 4px;
+}
+
+@media (max-width: 768px) {
+  .modal-backdrop {
+    padding: 0;
+  }
+  .gallery-modal {
+    width: 100vw;
+    max-width: 100vw;
+    height: 100dvh;
+    max-height: 100dvh;
+    border-radius: 0;
+    padding: 12px;
+  }
+  .gm-grid {
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  }
+  .gm-toolbar .secondary-btn span {
+    display: none;
+  }
+}

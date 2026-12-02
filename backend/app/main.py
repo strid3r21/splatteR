@@ -1197,6 +1197,33 @@ def get_scene_ply(
     )
 
 
+class SceneUpdate(BaseModel):
+    name: str | None = None
+    favorite: bool | None = None
+
+
+@app.patch("/api/scenes/{scene_id}", response_model=SceneRecord)
+def update_scene(
+    scene_id: str, body: SceneUpdate, user: UserRecord = Depends(get_current_user)
+) -> SceneRecord:
+    """Rename a scene or (un)mark it as a favourite."""
+    _get_owned_scene(scene_id, user)
+    fields: dict[str, object] = {}
+    if body.name is not None:
+        name = body.name.strip()
+        if not name or len(name) > 120:
+            raise HTTPException(status_code=400, detail="Name must be 1-120 characters.")
+        fields["name"] = name
+    if body.favorite is not None:
+        fields["favorite"] = bool(body.favorite)
+    if not fields:
+        raise HTTPException(status_code=400, detail="Nothing to update.")
+    record = storage.update_user_fields(scene_id, **fields)
+    if record is None:
+        raise HTTPException(status_code=404, detail="Scene not found")
+    return record
+
+
 @app.delete("/api/scenes/{scene_id}")
 def delete_scene(
     scene_id: str, user: UserRecord = Depends(get_current_user)

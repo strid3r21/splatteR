@@ -13,6 +13,7 @@ import {
 import {
   cancelScene,
   deleteScene,
+  updateScene,
   fetchMe,
   fetchScene,
   fetchScenes,
@@ -29,6 +30,7 @@ import { LoginScreen } from "./components/LoginScreen";
 import { SplatViewer } from "./components/SplatViewer";
 import { CompareViewer } from "./components/CompareViewer";
 import { SystemMonitor } from "./components/SystemMonitor";
+import { GalleryModal } from "./components/GalleryModal";
 import { UploadPanel, type GenerateOptions } from "./components/UploadPanel";
 import { VideoSplatPlayer } from "./components/VideoSplatPlayer";
 import type { SceneRecord, SystemInfo, UserInfo } from "./types";
@@ -37,6 +39,7 @@ export const App: React.FC = () => {
   const [authChecked, setAuthChecked] = useState(false);
   const [user, setUser] = useState<UserInfo | null>(null);
   const [showUsersModal, setShowUsersModal] = useState(false);
+  const [showGallery, setShowGallery] = useState(false);
   // Draggable sidebar width (remembered per browser)
   const SIDEBAR_DEFAULT = 360;
   const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
@@ -263,6 +266,35 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleUpdateScene = async (sceneId: string, patch: { name?: string; favorite?: boolean }) => {
+    // optimistic: the star/name changes immediately
+    setScenes((prev) => prev.map((s) => (s.id === sceneId ? { ...s, ...patch } : s)));
+    try {
+      const updated = await updateScene(sceneId, patch);
+      setScenes((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+    } catch (err: any) {
+      setErrorBanner(err?.message || "Failed to update scene.");
+    }
+  };
+
+  const handleDeleteMany = async (ids: string[]) => {
+    const removed: string[] = [];
+    for (const id of ids) {
+      try {
+        await deleteScene(id);
+        removed.push(id);
+      } catch (err: any) {
+        setErrorBanner(err?.message || "Failed to delete scene.");
+      }
+    }
+    setCompareIds((prev) => prev.filter((i) => !removed.includes(i)));
+    setScenes((prev) => {
+      const next = prev.filter((s) => !removed.includes(s.id));
+      if (selectedSceneId && removed.includes(selectedSceneId)) setSelectedSceneId(next[0]?.id ?? null);
+      return next;
+    });
+  };
+
   const handleDelete = async (sceneId: string) => {
     try {
       await deleteScene(sceneId);
@@ -420,6 +452,8 @@ export const App: React.FC = () => {
               onRetry={handleStartRetry}
               compareIds={compareIds}
               onToggleCompare={toggleCompare}
+              onOpenAll={() => setShowGallery(true)}
+              onToggleFavorite={(s) => void handleUpdateScene(s.id, { favorite: !s.favorite })}
             />
           </aside>
         )}
@@ -455,6 +489,33 @@ export const App: React.FC = () => {
       </div>
 
       {showMonitor && <SystemMonitor onClose={() => toggleMonitor(false)} />}
+
+      {showGallery && (
+        <GalleryModal
+          scenes={scenes}
+          backends={system?.backends ?? []}
+          selectedSceneId={selectedSceneId}
+          compareIds={compareIds}
+          onClose={() => setShowGallery(false)}
+          onOpen={(s) => {
+            setSelectedSceneId(s.id);
+            if (compareScenes) setCompareIds([]);
+            setShowGallery(false);
+            closeDrawerOnMobile();
+          }}
+          onToggleCompare={(s) => {
+            const willHaveTwo = !compareIds.includes(s.id) && compareIds.length >= 1;
+            toggleCompare(s);
+            if (willHaveTwo) setShowGallery(false);
+          }}
+          onRetry={(s) => {
+            setShowGallery(false);
+            handleStartRetry(s);
+          }}
+          onDelete={handleDeleteMany}
+          onUpdate={handleUpdateScene}
+        />
+      )}
 
       {showUsersModal && (
         <AdminUsersModal

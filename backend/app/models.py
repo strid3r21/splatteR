@@ -75,3 +75,4 @@ class SceneRecord(BaseModel):
     camera: CameraPreset = Field(default_factory=CameraPreset)
     params: dict[str, object] = Field(default_factory=dict)
     vlm_analysis: dict[str, object] | None = None
+    favorite: bool = False

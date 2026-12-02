@@ -50,6 +50,7 @@ export interface UserInfo {
 export interface SceneRecord {
   id: string;
   name: string;
+  favorite?: boolean;
   owner: string;
   backend: string;
   kind?: "image" | "video";
