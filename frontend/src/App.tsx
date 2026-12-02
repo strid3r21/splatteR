@@ -4,6 +4,7 @@ import {
   Cpu,
   FileUp,
   LogOut,
+  Activity,
   PanelLeftClose,
   PanelLeftOpen,
   Shield,
@@ -27,6 +28,7 @@ import { GalleryPanel } from "./components/GalleryPanel";
 import { LoginScreen } from "./components/LoginScreen";
 import { SplatViewer } from "./components/SplatViewer";
 import { CompareViewer } from "./components/CompareViewer";
+import { SystemMonitor } from "./components/SystemMonitor";
 import { UploadPanel, type GenerateOptions } from "./components/UploadPanel";
 import { VideoSplatPlayer } from "./components/VideoSplatPlayer";
 import type { SceneRecord, SystemInfo, UserInfo } from "./types";
@@ -35,6 +37,11 @@ export const App: React.FC = () => {
   const [authChecked, setAuthChecked] = useState(false);
   const [user, setUser] = useState<UserInfo | null>(null);
   const [showUsersModal, setShowUsersModal] = useState(false);
+  const [showMonitor, setShowMonitor] = useState(() => localStorage.getItem("splatter.monitor") === "1");
+  const toggleMonitor = (on: boolean) => {
+    setShowMonitor(on);
+    localStorage.setItem("splatter.monitor", on ? "1" : "0");
+  };
 
   const [system, setSystem] = useState<SystemInfo | null>(null);
   const [selectedBackend, setSelectedBackend] = useState<string>("seva_orbit");
@@ -271,6 +278,15 @@ export const App: React.FC = () => {
             <span>{gpuSummary()}</span>
           </div>
 
+          <button
+            className={`secondary-btn ${showMonitor ? "active" : ""}`}
+            onClick={() => toggleMonitor(!showMonitor)}
+            title="Show/hide live GPU, CPU, RAM and disk usage"
+          >
+            <Activity size={14} />
+            <span>Monitor</span>
+          </button>
+
           <input
             ref={plyInputRef}
             type="file"
@@ -367,6 +383,8 @@ export const App: React.FC = () => {
           )}
         </main>
       </div>
+
+      {showMonitor && <SystemMonitor onClose={() => toggleMonitor(false)} />}
 
       {showUsersModal && (
         <AdminUsersModal

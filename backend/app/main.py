@@ -24,6 +24,7 @@ from .auth import COOKIE_NAME, SESSION_TTL_SECONDS, PublicUser, UserRecord, User
 from .backends import BACKENDS
 from .backends.base import JobCancelled
 from .joblog import JOB_LOG_NAME, capture_job_log
+from . import sysstats
 from .backends.sharp_video_backend import MAX_DURATION_S, VIDEO_DIR_NAME
 from .config import settings
 from .models import GpuInfo, SceneRecord, SystemInfo, VlmStatus
@@ -41,6 +42,7 @@ logging.basicConfig(
 for _h in logging.getLogger().handlers:
     _h.setLevel(logging.INFO)  # DEBUG detail (child-process output) only goes to job.log
 logger = logging.getLogger("splatter")
+sysstats.prime()
 SCENE_ID_RE = re.compile(r"[0-9a-f]{12}")
 VIDEO_FILE_RE = re.compile(r"manifest\.json|f\d{4}\.sv16")
 VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".webm", ".mkv"}
@@ -497,6 +499,29 @@ def admin_delete_user(
     if not user_store.delete_user(target):
         raise HTTPException(status_code=404, detail="User not found")
     return JSONResponse({"deleted": target})
+
+
+@app.get("/api/system/stats")
+def system_stats(user: UserRecord = Depends(get_current_user)) -> dict[str, Any]:
+    """Live GPU / CPU / RAM / disk figures for the monitor overlay, plus what each GPU
+    is working on (scene names only for the requesting user's own scenes)."""
+    stats = sysstats.collect(settings.CACHE_DIR, settings.DATA_DIR)
+    jobs: dict[int, list[dict[str, Any]]] = {}
+    for rec in storage.list_all():
+        if rec.status != "running" or rec.id not in _cancel_events:
+            continue
+        gpu = int(rec.params.get("gpu_index") or 0)
+        own = rec.owner == user.username
+        jobs.setdefault(gpu, []).append({
+            "name": rec.name if own else "another user's scene",
+            "backend": rec.backend,
+            "stage": rec.stage if own else "",
+            "progress": rec.progress,
+        })
+    for gpu in stats["gpus"]:
+        gpu["jobs"] = jobs.get(gpu["index"], [])
+        gpu["queued"] = max(0, _gpu_load.get(gpu["index"], 0) - len(gpu["jobs"]))
+    return stats
 
 
 @app.get("/api/system", response_model=SystemInfo)

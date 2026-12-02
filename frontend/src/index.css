@@ -1323,3 +1323,128 @@ a.toolbar-btn {
   color: var(--accent);
   border-color: var(--accent);
 }
+
+/* Live system monitor overlay (bottom-right, clear of the orbit preview and toolbar) */
+.secondary-btn.active {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.sys-monitor {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  width: 268px;
+  max-height: calc(100vh - 96px);
+  overflow-y: auto;
+  z-index: 60;
+  background: rgba(16, 20, 29, 0.88);
+  backdrop-filter: blur(10px);
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  padding: 10px 12px 12px;
+  font-size: 12px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+}
+
+.mon-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+.mon-close {
+  margin-left: auto;
+  padding: 2px;
+}
+
+.mon-section {
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+  margin-top: 8px;
+}
+
+.mon-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+
+.mon-sub,
+.mon-meta,
+.mon-note {
+  color: var(--text-1, #9aa4b2);
+  font-weight: 400;
+  font-size: 11.5px;
+}
+
+.mon-meta {
+  margin-top: 4px;
+}
+
+.mon-row {
+  display: grid;
+  grid-template-columns: 42px 1fr auto;
+  align-items: center;
+  gap: 8px;
+  margin: 3px 0;
+}
+
+.mon-label {
+  color: var(--text-1, #9aa4b2);
+}
+
+.mon-value {
+  font-variant-numeric: tabular-nums;
+  min-width: 72px;
+  text-align: right;
+}
+
+.mon-bar {
+  height: 7px;
+  border-radius: 4px;
+  background: var(--bg-3);
+  overflow: hidden;
+}
+
+.mon-fill {
+  height: 100%;
+  border-radius: 4px;
+  transition: width 0.4s ease;
+}
+
+.mon-fill.ok {
+  background: #34d399;
+}
+
+.mon-fill.warn {
+  background: #fbbf24;
+}
+
+.mon-fill.crit {
+  background: #f87171;
+}
+
+.mon-spark {
+  display: block;
+  width: 100%;
+  height: 26px;
+  margin: 2px 0 4px;
+}
+
+.mon-spark polyline {
+  stroke: var(--accent);
+}
+
+.mon-job {
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: var(--accent);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

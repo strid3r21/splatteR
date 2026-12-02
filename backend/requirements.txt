@@ -7,3 +7,5 @@ numpy>=1.26.0
 plyfile>=1.0
 timm>=0.9.16
 opencv-python-headless>=4.8
+psutil>=5.9
+nvidia-ml-py>=12.535
