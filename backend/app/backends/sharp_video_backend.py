@@ -135,6 +135,7 @@ class SharpVideoBackend(SplatBackend):
                     "--frames", str(frames_dir), "--out", str(out_dir),
                     "--stride", f"{stride:.4f}", "--focal-35mm", f"{focal_35mm:.2f}",
                     "--vda-dir", str(VDA_DIR),
+                    "--static-iters", str(max(1500, min(10000, int(params.get("iterations", 5000))))),
                 ]
                 if clean_edges:
                     cmd.append("--clean-edges")
@@ -190,6 +191,19 @@ class SharpVideoBackend(SplatBackend):
                 "log_scale_max": LOG_SCALE_MAX,
                 "density": density,
             }
+            moving_path = out_dir / "moving.json"
+            if moving_path.exists():
+                # Moving camera: static.sv16 is drawn under every frame; cameras let the
+                # player follow the original camera path.
+                moving = json.loads(moving_path.read_text(encoding="utf-8"))
+                manifest.update({
+                    "static": moving["static"],
+                    "static_count": moving["static_count"],
+                    "cameras": moving["cameras"],
+                    "target_depth": moving["target_depth"],
+                    "shared_bbox": True,
+                })
+                moving_path.unlink(missing_ok=True)
             (out_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
             for name in ("frames.json", "first_frame.json"):
                 (out_dir / name).unlink(missing_ok=True)

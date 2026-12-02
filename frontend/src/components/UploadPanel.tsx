@@ -700,7 +700,7 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
           )}
           <label className="check-row">
             <input type="checkbox" checked={bgFill} onChange={(e) => setBgFill(e.target.checked)} />
-            <span>Fill behind people from other frames (fixed camera)</span>
+            <span>Build one 3D scene from all frames (fills behind people; fixed or moving camera)</span>
           </label>
           <label className="check-row">
             <input type="checkbox" checked={cleanEdges} onChange={(e) => setCleanEdges(e.target.checked)} />
@@ -711,8 +711,11 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
             <span>Steady depth over time (Video Depth Anything)</span>
           </label>
           <p className="field-hint">
-            Background fill only kicks in when the camera is (nearly) still; it is skipped
-            automatically for moving shots. These add roughly a minute of preparation.
+            Fixed camera: a clean background plate is built from what each frame shows behind
+            moving people. Moving camera: the cameras are recovered and everything that stays
+            still is fused into one 3D scene from every filmed angle (so you can pause and look
+            around it), with only the moving people per frame. Moving shots take a few extra
+            minutes (camera tracking + training).
           </p>
           {!activeBackendObj?.available && activeBackendObj?.reason && (
             <div className="backend-reason">{activeBackendObj.reason}</div>

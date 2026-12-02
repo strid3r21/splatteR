@@ -44,10 +44,17 @@ def pack_sv16(
     quats_wxyz: np.ndarray,
     rgb: np.ndarray,
     opacity: np.ndarray,
+    bbox: tuple[np.ndarray, np.ndarray] | None = None,
 ) -> bytes:
+    """bbox: shared quantisation box (moving-camera videos draw static.sv16 under every
+    frame, so all files must share one); default is this frame's own extent."""
     n = len(means)
-    bmin = means.min(axis=0).astype(np.float32)
-    bmax = means.max(axis=0).astype(np.float32)
+    if bbox is not None:
+        bmin = np.asarray(bbox[0], np.float32)
+        bmax = np.asarray(bbox[1], np.float32)
+    else:
+        bmin = means.min(axis=0).astype(np.float32)
+        bmax = means.max(axis=0).astype(np.float32)
     extent = np.maximum(bmax - bmin, 1e-6)
     out = np.empty(n, dtype=SV16_DTYPE)
     q = np.clip(np.round((means - bmin) / extent * 65535.0), 0, 65535).astype(np.uint16)
@@ -111,6 +118,7 @@ def main() -> int:
     ap.add_argument("--bg-fill", action="store_true", help="fixed camera: shared background plate")
     ap.add_argument("--stable-depth", action="store_true", help="Video Depth Anything correction")
     ap.add_argument("--vda-dir", type=str, default="/opt/video-depth-anything")
+    ap.add_argument("--static-iters", type=int, default=5000)
     args = ap.parse_args()
 
     import torch
@@ -171,17 +179,6 @@ def main() -> int:
     s = max(1.0, float(args.stride))
     stats: dict = {"clean_edges": bool(args.clean_edges)}
 
-    # 1) Temporally consistent depth for the whole clip (Video Depth Anything)
-    disp = None
-    if args.stable_depth:
-        try:
-            print("STAGE stable depth (Video Depth Anything)", flush=True)
-            disp = video_disparity(args.vda_dir, images, device)
-            stats["stable_depth"] = True
-        except Exception as exc:  # optional: fall back to per-frame scale smoothing
-            print(f"WARN stable depth unavailable: {exc}", flush=True)
-            stats["stable_depth"] = f"unavailable: {exc}"
-
     # 2) Subject mattes + fixed-camera check + clean background plate
     masks = None
     plate = None
@@ -216,6 +213,18 @@ def main() -> int:
             stats["bg_fill"] = f"unavailable: {exc}"
             masks, plate = None, None
 
+    # 1) Temporally consistent depth for the whole clip (Video Depth Anything)
+    disp = None
+    if args.stable_depth and stats.get("camera_static") is not False:
+        # (moving cameras take their depth from the fused static scene instead)
+        try:
+            print("STAGE stable depth (Video Depth Anything)", flush=True)
+            disp = video_disparity(args.vda_dir, images, device)
+            stats["stable_depth"] = True
+        except Exception as exc:  # optional: fall back to per-frame scale smoothing
+            print(f"WARN stable depth unavailable: {exc}", flush=True)
+            stats["stable_depth"] = f"unavailable: {exc}"
+
     t0 = time.time()
     if args.checkpoint:
         state_dict = torch.load(args.checkpoint, weights_only=True)
@@ -226,8 +235,50 @@ def main() -> int:
     predictor.eval().to(device)
     print(f"LOADED {time.time() - t0:.1f}s", flush=True)
 
-    def run_sharp(img: np.ndarray):
-        f_px = float(sharp_io.convert_focallength(w, h, args.focal_35mm))
+    # Moving camera: one fused static scene + per-frame moving subjects
+    if masks is not None and plate is None and stats.get("camera_static") is False:
+        from backend.app.backends.video_moving import build_moving_scene
+
+        counts = [0] * len(images)
+
+        def write_frame(i: int, parts: tuple, bbox: tuple) -> None:
+            name = f"f{i:04d}.sv16"
+            tmp = args.out / (name + ".tmp")
+            tmp.write_bytes(pack_sv16(*parts, bbox=bbox))
+            tmp.replace(args.out / name)
+            counts[i] = int(len(parts[0]))
+
+        def write_static(parts: tuple, bbox: tuple) -> None:
+            (args.out / "static.sv16").write_bytes(pack_sv16(*parts, bbox=bbox))
+
+        try:
+            extra = build_moving_scene(
+                frames, images, masks, run_sharp, write_frame, write_static,
+                args.static_iters, args.min_opacity, bool(args.clean_edges), stats,
+            )
+        except Exception as exc:
+            print(f"WARN moving-camera reconstruction failed ({exc}); using per-frame splats", flush=True)
+            stats["moving_camera"] = f"failed: {exc}"
+            extra = None
+        if extra is not None:
+            (args.out / "frames.json").write_text(json.dumps([
+                {"file": f"f{i:04d}.sv16", "count": counts[i], "median_depth": extra["target_depth"]}
+                for i in range(len(images))
+            ]), encoding="utf-8")
+            (args.out / "first_frame.json").write_text(
+                json.dumps({"focal_px": extra["focal_px"], "width": w, "height": h}), encoding="utf-8"
+            )
+            (args.out / "moving.json").write_text(json.dumps(extra), encoding="utf-8")
+            (args.out / "enhance.json").write_text(json.dumps(stats), encoding="utf-8")
+            print(f"STATS {json.dumps(stats)}", flush=True)
+            print("DONE", flush=True)
+            return 0
+        for f in args.out.glob("f*.sv16"):
+            f.unlink()
+        (args.out / "static.sv16").unlink(missing_ok=True)
+
+    def run_sharp(img: np.ndarray, f_override: float | None = None):
+        f_px = f_override or float(sharp_io.convert_focallength(w, h, args.focal_35mm))
         g, mult = predict_thinned(img, f_px, s)
         n = math.isqrt(g.mean_vectors.shape[1] // 2)
         return (

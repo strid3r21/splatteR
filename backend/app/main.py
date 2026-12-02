@@ -44,7 +44,7 @@ for _h in logging.getLogger().handlers:
 logger = logging.getLogger("splatter")
 sysstats.prime()
 SCENE_ID_RE = re.compile(r"[0-9a-f]{12}")
-VIDEO_FILE_RE = re.compile(r"manifest\.json|f\d{4}\.sv16")
+VIDEO_FILE_RE = re.compile(r"manifest\.json|f\d{4}\.sv16|static\.sv16")
 VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".webm", ".mkv"}
 PARALLAX_STRENGTHS = {"subtle", "standard", "wide"}
 MAX_EXTRA_VIEWS = 7  # main + 7 extras = 8 inputs, SEVA's sparse-view regime (P <= 8)

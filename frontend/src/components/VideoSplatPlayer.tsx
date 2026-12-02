@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Glasses, Loader2, Pause, Play, Repeat, RotateCcw } from "lucide-react";
+import { Glasses, Loader2, Pause, Play, Repeat, RotateCcw, Video } from "lucide-react";
 import type { SceneRecord } from "../types";
 import { SplatRenderer } from "../video/splatRenderer";
 import { placementMatrix, requestVrSession, useVrSupport, vrPlacement, xrViewParams } from "../xr";
@@ -15,6 +15,11 @@ interface Manifest {
   height: number;
   log_scale_min: number;
   log_scale_max: number;
+  /** Moving-camera videos: static scene drawn under every frame (shared SV16 bbox) */
+  static?: string;
+  static_count?: number;
+  /** Per-frame original camera, row-major 4x4 OpenCV camera-to-world */
+  cameras?: number[][];
 }
 
 interface OrbitState {
@@ -53,6 +58,30 @@ function cameraBasis(o: OrbitState) {
   return { pos, fwd, right, down };
 }
 
+/** Column-major world->camera from a row-major camera->world matrix. */
+function viewFromC2w(m: number[]): Float32Array {
+  const out = new Float32Array(16);
+  const t = [m[3], m[7], m[11]];
+  for (let r = 0; r < 3; r++) {
+    for (let c = 0; c < 3; c++) out[c * 4 + r] = m[c * 4 + r]; // R^T
+    out[12 + r] = -(m[r] * t[0] + m[4 + r] * t[1] + m[8 + r] * t[2]);
+  }
+  out[15] = 1;
+  return out;
+}
+
+/** Orbit state that reproduces a camera (row-major c2w) looking `dist` ahead. */
+function orbitFromC2w(m: number[], dist: number): OrbitState {
+  const pos: V3 = [m[3], m[7], m[11]];
+  const fwd = norm([m[2], m[6], m[10]]);
+  return {
+    yaw: Math.atan2(-fwd[0], fwd[2]),
+    pitch: Math.asin(Math.max(-1, Math.min(1, fwd[1]))),
+    dist,
+    target: [pos[0] + fwd[0] * dist, pos[1] + fwd[1] * dist, pos[2] + fwd[2] * dist],
+  };
+}
+
 function viewMatrix(o: OrbitState): Float32Array {
   const { pos, fwd, right, down } = cameraBasis(o);
   // column-major world->camera; rows are the camera axes
@@ -75,6 +104,12 @@ export const VideoSplatPlayer: React.FC<{ scene: SceneRecord }> = ({ scene }) =>
   const [frameIdx, setFrameIdx] = useState(0);
 
   const framesRef = useRef<(ArrayBuffer | null)[]>([]);
+  const staticRef = useRef<ArrayBuffer | null>(null);
+  const combinedRef = useRef<ArrayBuffer | null>(null);
+  const [follow, setFollow] = useState(true);
+  const followRef = useRef(true);
+  followRef.current = follow;
+  const camsRef = useRef<number[][] | null>(null);
   const orbitRef = useRef<OrbitState>({ yaw: 0, pitch: 0, dist: 2, target: [0, 0, 2] });
   const homeRef = useRef<OrbitState>({ yaw: 0, pitch: 0, dist: 2, target: [0, 0, 2] });
   const viewDirtyRef = useRef(true);
@@ -99,12 +134,22 @@ export const VideoSplatPlayer: React.FC<{ scene: SceneRecord }> = ({ scene }) =>
     setPlaying(false);
     setFrameIdx(0);
     framesRef.current = [];
+    staticRef.current = null;
+    combinedRef.current = null;
+    camsRef.current = null;
     void (async () => {
       try {
         const res = await fetch(scene.video_url!, { signal: abort.signal });
         if (!res.ok) throw new Error(`Could not load 3D video manifest (${res.status})`);
         const man: Manifest = await res.json();
         framesRef.current = new Array(man.frame_count).fill(null);
+        camsRef.current = man.cameras?.length === man.frame_count ? man.cameras : null;
+        setFollow(Boolean(camsRef.current));
+        if (man.static) {
+          const r = await fetch(base + man.static, { signal: abort.signal });
+          if (!r.ok) throw new Error(`Static scene failed to load (${r.status})`);
+          staticRef.current = await r.arrayBuffer();
+        }
         const td = man.target_depth || 2;
         homeRef.current = { yaw: 0, pitch: 0, dist: td, target: [0, 0, td] };
         orbitRef.current = { ...homeRef.current, target: [...homeRef.current.target] as V3 };
@@ -112,7 +157,7 @@ export const VideoSplatPlayer: React.FC<{ scene: SceneRecord }> = ({ scene }) =>
         setManifest(man);
         let next = 0;
         let done = 0;
-        let bytes = 0;
+        let bytes = staticRef.current?.byteLength ?? 0;
         const worker = async () => {
           while (next < man.frame_count && !abort.signal.aborted) {
             const i = next++;
@@ -136,6 +181,27 @@ export const VideoSplatPlayer: React.FC<{ scene: SceneRecord }> = ({ scene }) =>
     return () => abort.abort();
   }, [scene.video_url]);
 
+  /** A frame's SV16 data; for moving-camera videos the static scene + this frame's
+   *  moving splats in one buffer (all files share one quantisation box). */
+  const getFrame = (i: number): ArrayBuffer | null => {
+    const fb = framesRef.current[i];
+    if (!fb) return null;
+    const sb = staticRef.current;
+    if (!sb) return fb;
+    const sCount = new DataView(sb).getUint32(4, true);
+    const fCount = new DataView(fb).getUint32(4, true);
+    const need = 32 + 16 * (sCount + fCount);
+    let buf = combinedRef.current;
+    if (!buf || buf.byteLength < need) buf = combinedRef.current = new ArrayBuffer(need + 16 * 65536);
+    const u8 = new Uint8Array(buf);
+    u8.set(new Uint8Array(sb, 0, 32 + 16 * sCount), 0);
+    u8.set(new Uint8Array(fb, 32, 16 * fCount), 32 + 16 * sCount);
+    new DataView(buf).setUint32(4, sCount + fCount, true);
+    return buf;
+  };
+  const getFrameRef = useRef(getFrame);
+  getFrameRef.current = getFrame;
+
   // Renderer, sort worker and the animation loop
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -144,7 +210,7 @@ export const VideoSplatPlayer: React.FC<{ scene: SceneRecord }> = ({ scene }) =>
     try {
       renderer = new SplatRenderer(
         canvas,
-        Math.max(...manifest.splat_counts, 1),
+        Math.max(...manifest.splat_counts, 1) + (manifest.static_count ?? 0),
         manifest.log_scale_min,
         manifest.log_scale_max - manifest.log_scale_min
       );
@@ -165,7 +231,7 @@ export const VideoSplatPlayer: React.FC<{ scene: SceneRecord }> = ({ scene }) =>
       if (frame === gpuFrame) {
         renderer.setOrder(indices);
       } else {
-        const buf = framesRef.current[frame];
+        const buf = getFrameRef.current(frame);
         if (buf) {
           renderer.setFrame(buf, indices);
           gpuFrame = frame;
@@ -176,13 +242,14 @@ export const VideoSplatPlayer: React.FC<{ scene: SceneRecord }> = ({ scene }) =>
     };
 
     const requestSort = (frame: number, view: Float32Array) => {
-      const buf = framesRef.current[frame];
+      const buf = getFrameRef.current(frame);
       if (!buf) return false;
       pending = true;
       if (frame === workerFrame) {
         sorter.postMessage({ frame, view });
       } else {
-        sorter.postMessage({ frame, view, buffer: buf.slice(0) });
+        const count = new DataView(buf).getUint32(4, true);
+        sorter.postMessage({ frame, view, buffer: buf.slice(0, 32 + 16 * count) });
         workerFrame = frame;
       }
       return true;
@@ -222,7 +289,11 @@ export const VideoSplatPlayer: React.FC<{ scene: SceneRecord }> = ({ scene }) =>
     };
 
     const tick = (now: number) => {
-      const view = viewMatrix(orbitRef.current);
+      const cams = camsRef.current;
+      const shown = gpuFrame >= 0 ? gpuFrame : wantedFrameRef.current;
+      const following = Boolean(followRef.current && cams);
+      const view = following ? viewFromC2w(cams![shown]) : viewMatrix(orbitRef.current);
+      if (following && playRef.current.playing) viewDirtyRef.current = true; // camera moves with the video
       update(now, view);
       renderer.render(view, fovY);
       raf = requestAnimationFrame(tick);
@@ -286,6 +357,13 @@ export const VideoSplatPlayer: React.FC<{ scene: SceneRecord }> = ({ scene }) =>
     const td = manifest.target_depth || 2;
 
     const onDown = (e: PointerEvent) => {
+      const cams = camsRef.current;
+      if (followRef.current && cams) {
+        // Take over from wherever the original camera is right now
+        orbitRef.current = orbitFromC2w(cams[wantedFrameRef.current] ?? cams[0], orbitRef.current.dist);
+        followRef.current = false;
+        setFollow(false);
+      }
       canvas.setPointerCapture(e.pointerId);
       pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
       panMode = e.button === 2 || e.shiftKey;
@@ -326,6 +404,12 @@ export const VideoSplatPlayer: React.FC<{ scene: SceneRecord }> = ({ scene }) =>
     };
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
+      const cams = camsRef.current;
+      if (followRef.current && cams) {
+        orbitRef.current = orbitFromC2w(cams[wantedFrameRef.current] ?? cams[0], orbitRef.current.dist);
+        followRef.current = false;
+        setFollow(false);
+      }
       const o = orbitRef.current;
       o.dist = Math.min(4 * td, Math.max(0.15 * td, o.dist * Math.exp(e.deltaY * 0.001)));
       viewDirtyRef.current = true;
@@ -458,6 +542,20 @@ export const VideoSplatPlayer: React.FC<{ scene: SceneRecord }> = ({ scene }) =>
           >
             <Repeat size={15} />
           </button>
+          {manifest.cameras && (
+            <button
+              type="button"
+              className={`icon-btn ${follow ? "active" : ""}`}
+              onClick={() => {
+                followRef.current = !follow;
+                setFollow(!follow);
+                viewDirtyRef.current = true;
+              }}
+              title={follow ? "Following the original camera (drag to look around freely)" : "Follow the original camera"}
+            >
+              <Video size={15} />
+            </button>
+          )}
           <button type="button" className="icon-btn" onClick={resetView} title="Reset view (double-click)">
             <RotateCcw size={15} />
           </button>
@@ -479,7 +577,9 @@ export const VideoSplatPlayer: React.FC<{ scene: SceneRecord }> = ({ scene }) =>
         </div>
       )}
       <div className="video-hint">
-        Drag: look around · Right/Shift-drag: pan · Scroll: zoom · Best within ~30° of the camera
+        {manifest?.static
+          ? "Drag: look around (the scene is fused from every frame) · Right/Shift-drag: pan · Scroll: zoom"
+          : "Drag: look around · Right/Shift-drag: pan · Scroll: zoom · Best within ~30° of the camera"}
       </div>
     </div>
   );

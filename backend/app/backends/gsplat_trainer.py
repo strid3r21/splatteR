@@ -259,6 +259,7 @@ def train_gsplat_from_orbit(
     anchor_views: list[int] | None = None,
     alpha_masks: list[np.ndarray] | None = None,
     init_points: tuple[np.ndarray, np.ndarray] | None = None,
+    ignore_masks: list[np.ndarray] | None = None,
     bg_rgb: tuple[float, float, float] = (0.5, 0.5, 0.5),
 ) -> float:
     """Optimize a unified 3D Gaussian Splat .ply from posed orbit frames via gsplat.
@@ -324,6 +325,21 @@ def train_gsplat_from_orbit(
             mask_t.append(mt)
             # Exact flat background outside the subject, so it trains to transparency
             gt_images[i] = gt_images[i] * mt + bg_t * (1.0 - mt)
+
+    ignore_t: list[torch.Tensor | None] | None = None
+    if ignore_masks is not None and len(ignore_masks) == n_views:
+        ignore_t = []
+        for m in ignore_masks:
+            if m is None or not np.any(m):
+                ignore_t.append(None)
+                continue
+            m = np.asarray(m, dtype=np.float32)
+            if m.shape != (img_h, img_w):
+                m = np.asarray(
+                    Image.fromarray((np.clip(m, 0, 1) * 255).astype(np.uint8)).resize((img_w, img_h)),
+                    dtype=np.float32,
+                ) / 255.0
+            ignore_t.append(torch.from_numpy(m).to(device)[..., None])
 
     c2w_t = torch.from_numpy(c2w_list.astype(np.float32)).to(device)
     cam_positions = c2w_t[:, :3, 3]  # (N, 3)
@@ -563,6 +579,10 @@ def train_gsplat_from_orbit(
         # Full-frame SEVA views have no transparent background; avoid random neon BG noise
         pred = render_colors[0]
         gt = gt_images[v_idx]
+        if ignore_t is not None and ignore_t[v_idx] is not None:
+            # Pixels to ignore (e.g. moving people in a video): no gradient from them
+            m = ignore_t[v_idx]
+            gt = gt * (1.0 - m) + pred.detach() * m
 
         l1 = F.l1_loss(pred, gt)
         ssim = _ssim_loss(pred, gt)
