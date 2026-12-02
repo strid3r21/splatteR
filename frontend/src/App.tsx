@@ -137,9 +137,8 @@ export const App: React.FC = () => {
       setSystem(sys);
       setSelectedBackend(sys.default_backend);
       setScenes(list);
-      setSelectedSceneId(list[0]?.id ?? null);
-      // On a phone, open straight onto the latest scene rather than the form
-      if (list.length > 0) closeDrawerOnMobile();
+      // Nothing is loaded until a scene is picked (big splats take a while on phones)
+      setSelectedSceneId(null);
     } catch (err: any) {
       setErrorBanner(err?.message || "Failed to connect to splatteR backend.");
     }
@@ -285,7 +284,7 @@ export const App: React.FC = () => {
     setCompareIds((prev) => prev.filter((i) => !removed.includes(i)));
     setScenes((prev) => {
       const next = prev.filter((s) => !removed.includes(s.id));
-      if (selectedSceneId && removed.includes(selectedSceneId)) setSelectedSceneId(next[0]?.id ?? null);
+      if (selectedSceneId && removed.includes(selectedSceneId)) setSelectedSceneId(null);
       return next;
     });
   };
@@ -296,7 +295,7 @@ export const App: React.FC = () => {
       setScenes((prev) => {
         const next = prev.filter((s) => s.id !== sceneId);
         if (selectedSceneId === sceneId) {
-          setSelectedSceneId(next[0]?.id ?? null);
+          setSelectedSceneId(null);
         }
         return next;
       });
@@ -451,10 +450,12 @@ export const App: React.FC = () => {
               scenes={scenes}
               selectedSceneId={selectedSceneId}
               onSelect={(s) => {
-                setSelectedSceneId(s.id);
+                // tapping the scene that's open closes it
+                const closing = selectedSceneId === s.id && !compareScenes;
+                setSelectedSceneId(closing ? null : s.id);
                 if (compareScenes) setCompareIds([]); // picking a scene leaves compare view
                 setEditingId(null);
-                closeDrawerOnMobile();
+                if (!closing) closeDrawerOnMobile();
               }}
               onDelete={(id) => void handleDelete(id)}
               onCancel={(id) => void handleCancel(id)}
@@ -500,12 +501,13 @@ export const App: React.FC = () => {
           ) : selectedScene?.kind === "video" &&
           selectedScene.status === "completed" &&
           selectedScene.video_url ? (
-            <VideoSplatPlayer key={selectedScene.id} scene={selectedScene} />
+            <VideoSplatPlayer key={selectedScene.id} scene={selectedScene} onClose={() => setSelectedSceneId(null)} />
           ) : (
             <SplatViewer
               scene={selectedScene}
               onCancel={(id) => void handleCancel(id)}
               onRetry={handleStartRetry}
+              onClose={() => setSelectedSceneId(null)}
               onEdit={(s) => {
                 setEditingId(s.id);
                 closeDrawerOnMobile();

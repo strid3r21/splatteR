@@ -27,6 +27,8 @@ interface SplatViewerProps {
   onRetry?: (scene: SceneRecord) => void;
   /** open the splat editor (erase / combine) */
   onEdit?: (scene: SceneRecord) => void;
+  /** unload the splat (show nothing) */
+  onClose?: () => void;
 }
 
 type UpAxisPreset = {
@@ -51,7 +53,7 @@ function matchUpIndex(up: [number, number, number] | undefined): number {
   return idx >= 0 ? idx : 0;
 }
 
-export const SplatViewer: React.FC<SplatViewerProps> = ({ scene, onCancel, onRetry, onEdit }) => {
+export const SplatViewer: React.FC<SplatViewerProps> = ({ scene, onCancel, onRetry, onEdit, onClose }) => {
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const mountRef = useRef<HTMLDivElement | null>(null);
   const viewerRef = useRef<any>(null);
@@ -389,6 +391,11 @@ export const SplatViewer: React.FC<SplatViewerProps> = ({ scene, onCancel, onRet
       {/* Top-Left Scene Info Badge */}
       {scene && scene.status === "completed" && (
         <div className="viewer-hud-top-left">
+          {onClose && (
+            <button className="hud-close" onClick={onClose} title="Close this splat (show nothing)">
+              ×
+            </button>
+          )}
           <span className="hud-title">{scene.name}</span>
           <span className="hud-badge">{scene.backend}</span>
           {scene.ply_size_bytes && (

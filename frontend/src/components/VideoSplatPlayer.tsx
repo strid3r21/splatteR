@@ -93,7 +93,7 @@ function viewMatrix(o: OrbitState): Float32Array {
   ]);
 }
 
-export const VideoSplatPlayer: React.FC<{ scene: SceneRecord }> = ({ scene }) => {
+export const VideoSplatPlayer: React.FC<{ scene: SceneRecord; onClose?: () => void }> = ({ scene, onClose }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [manifest, setManifest] = useState<Manifest | null>(null);
   const [loaded, setLoaded] = useState(0);
@@ -488,6 +488,11 @@ export const VideoSplatPlayer: React.FC<{ scene: SceneRecord }> = ({ scene }) =>
 
   return (
     <div className="video-player">
+      {onClose && (
+        <button className="hud-close video-close" onClick={onClose} title="Close this video (show nothing)">
+          ×
+        </button>
+      )}
       <canvas ref={canvasRef} className="video-canvas" />
 
       {!manifest && !error && (

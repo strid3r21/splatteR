@@ -2489,3 +2489,28 @@ a.toolbar-btn {
     grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
   }
 }
+
+.hud-close {
+  background: transparent;
+  border: none;
+  color: var(--text-1);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 4px 0 0;
+}
+.hud-close:hover {
+  color: var(--text-0);
+}
+.video-close {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  z-index: 5;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border-radius: 50%;
+  background: rgba(16, 20, 29, 0.8);
+  border: 1px solid var(--border-strong);
+}

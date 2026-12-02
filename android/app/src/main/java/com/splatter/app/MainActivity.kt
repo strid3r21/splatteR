@@ -18,6 +18,7 @@ import android.provider.MediaStore
 import android.text.InputType
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsets
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
@@ -57,7 +58,17 @@ class MainActivity : Activity() {
             layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
             setBackgroundColor(Color.parseColor("#090B10"))
         }
-        setContentView(web)
+        // Android 15 draws apps under the status / navigation bars: keep the page clear
+        // of them (and of the keyboard, which adjustResize no longer handles edge-to-edge)
+        val root = FrameLayout(this).apply { setBackgroundColor(Color.parseColor("#090B10")) }
+        root.addView(web)
+        root.setOnApplyWindowInsetsListener { v, insets ->
+            val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+            val ime = insets.getInsets(WindowInsets.Type.ime())
+            v.setPadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, ime.bottom))
+            WindowInsets.CONSUMED
+        }
+        setContentView(root)
 
         web.settings.apply {
             javaScriptEnabled = true
