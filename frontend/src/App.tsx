@@ -87,13 +87,27 @@ export const App: React.FC = () => {
   // Up to two completed splat scenes picked for the side-by-side compare view
   const [compareIds, setCompareIds] = useState<string[]>([]);
   const toggleCompare = (scene: SceneRecord) =>
-    setCompareIds((ids) =>
-      ids.includes(scene.id) ? ids.filter((i) => i !== scene.id) : [...ids, scene.id].slice(-2)
-    );
+    setCompareIds((ids) => {
+      const next = ids.includes(scene.id) ? ids.filter((i) => i !== scene.id) : [...ids, scene.id].slice(-2);
+      if (next.length === 2) closeDrawerOnMobile();
+      return next;
+    });
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [retrySource, setRetrySource] = useState<SceneRecord | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  // Phones: the sidebar becomes a slide-over drawer above the viewer
+  const MOBILE_QUERY = "(max-width: 768px)";
+  const [isMobile, setIsMobile] = useState(() => window.matchMedia(MOBILE_QUERY).matches);
+  useEffect(() => {
+    const mq = window.matchMedia(MOBILE_QUERY);
+    const onChange = () => setIsMobile(mq.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const closeDrawerOnMobile = () => {
+    if (window.matchMedia(MOBILE_QUERY).matches) setSidebarOpen(false);
+  };
   const plyInputRef = useRef<HTMLInputElement | null>(null);
 
   // Check session on load
@@ -117,6 +131,8 @@ export const App: React.FC = () => {
       setSelectedBackend(sys.default_backend);
       setScenes(list);
       setSelectedSceneId(list[0]?.id ?? null);
+      // On a phone, open straight onto the latest scene rather than the form
+      if (list.length > 0) closeDrawerOnMobile();
     } catch (err: any) {
       setErrorBanner(err?.message || "Failed to connect to splatteR backend.");
     }
@@ -185,6 +201,7 @@ export const App: React.FC = () => {
       setScenes((prev) => [created, ...prev]);
       setSelectedSceneId(created.id);
       setRetrySource(null);
+      closeDrawerOnMobile(); // show the progress card
     } catch (err: any) {
       setErrorBanner(err?.message || failMsg);
     } finally {
@@ -377,7 +394,7 @@ export const App: React.FC = () => {
 
       <div className="workspace">
         {sidebarOpen && (
-          <aside className="sidebar" style={{ width: sidebarWidth }}>
+          <aside className="sidebar" style={isMobile ? undefined : { width: sidebarWidth }}>
             <UploadPanel
               backends={system?.backends ?? []}
               gpus={system?.gpus ?? []}
@@ -396,6 +413,7 @@ export const App: React.FC = () => {
               onSelect={(s) => {
                 setSelectedSceneId(s.id);
                 if (compareScenes) setCompareIds([]); // picking a scene leaves compare view
+                closeDrawerOnMobile();
               }}
               onDelete={(id) => void handleDelete(id)}
               onCancel={(id) => void handleCancel(id)}
@@ -405,7 +423,10 @@ export const App: React.FC = () => {
             />
           </aside>
         )}
-        {sidebarOpen && (
+        {sidebarOpen && isMobile && (
+          <div className="sidebar-backdrop" onClick={() => setSidebarOpen(false)} aria-hidden />
+        )}
+        {sidebarOpen && !isMobile && (
           <div
             className="sidebar-resizer"
             role="separator"

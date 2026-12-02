@@ -37,6 +37,7 @@ body,
   display: flex;
   flex-direction: column;
   height: 100vh;
+  height: 100dvh; /* mobile browsers: exclude the collapsing address bar */
   overflow: hidden;
 }
 
@@ -661,6 +662,7 @@ body,
 .viewer-canvas-mount {
   width: 100%;
   height: 100%;
+  touch-action: none; /* touch drags orbit the splat instead of scrolling the page */
 }
 
 .viewer-overlay-center {
@@ -1502,4 +1504,151 @@ a.toolbar-btn {
   background: rgba(56, 189, 248, 0.14);
   color: var(--accent);
   font-weight: 600;
+}
+
+
+/* ---------- Phones / narrow screens ---------- */
+@media (max-width: 768px) {
+  .topbar {
+    height: 50px;
+    padding: 0 8px;
+    gap: 6px;
+  }
+  .topbar-left,
+  .topbar-right {
+    gap: 6px;
+  }
+  .brand span {
+    font-size: 15px;
+  }
+  /* icon-only top bar */
+  .topbar .secondary-btn span,
+  .topbar .gpu-pill {
+    display: none;
+  }
+  .topbar .secondary-btn {
+    padding: 8px;
+  }
+
+  /* sidebar becomes a slide-over drawer */
+  .workspace {
+    position: relative;
+  }
+  .sidebar {
+    position: absolute;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    width: min(100vw, 440px);
+    z-index: 40;
+    box-shadow: 8px 0 30px rgba(0, 0, 0, 0.45);
+    animation: drawer-in 0.18s ease-out;
+    -webkit-overflow-scrolling: touch;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  .sidebar-backdrop {
+    position: absolute;
+    inset: 0;
+    z-index: 35;
+    background: rgba(0, 0, 0, 0.45);
+  }
+
+  /* bigger touch targets; 16px inputs stop iOS zooming on focus */
+  .icon-btn {
+    padding: 9px;
+  }
+  .gallery-actions {
+    gap: 4px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  input,
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
+
+  /* viewer overlays */
+  .viewer-hud-top-left {
+    top: 8px;
+    left: 8px;
+    max-width: calc(100% - 132px);
+    flex-wrap: wrap;
+    padding: 5px 8px;
+    font-size: 11.5px;
+  }
+  .source-pip {
+    top: 8px;
+    right: 8px;
+    width: 112px;
+  }
+  .source-pip img {
+    max-height: 84px;
+  }
+  .viewer-toolbar {
+    bottom: calc(12px + env(safe-area-inset-bottom));
+    max-width: calc(100% - 16px);
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .viewer-toolbar::-webkit-scrollbar {
+    display: none;
+  }
+  .toolbar-btn {
+    padding: 9px 10px;
+    flex-shrink: 0;
+  }
+  .toolbar-btn span {
+    display: none;
+  }
+  .viewer-hint {
+    display: none;
+  }
+  .viewer-loading-pill {
+    max-width: calc(100% - 24px);
+  }
+  .empty-state-card {
+    max-width: calc(100% - 24px);
+    padding: 20px 16px;
+  }
+  .video-controls {
+    bottom: calc(10px + env(safe-area-inset-bottom));
+    width: calc(100% - 16px);
+    flex-wrap: wrap;
+  }
+
+  /* compare: stack the two views */
+  .compare-panes {
+    flex-direction: column;
+  }
+  .compare-right {
+    border-left: none;
+    border-top: 2px solid var(--border-strong);
+  }
+  .compare-label {
+    top: 6px;
+    left: 6px;
+    padding: 4px 8px;
+    font-size: 11px;
+  }
+
+  /* system monitor: full-width sheet above the toolbar */
+  .sys-monitor {
+    left: 8px;
+    right: 8px;
+    width: auto;
+    bottom: calc(64px + env(safe-area-inset-bottom));
+    max-height: 55dvh;
+  }
+}
+
+@keyframes drawer-in {
+  from {
+    transform: translateX(-24px);
+    opacity: 0.6;
+  }
+  to {
+    transform: none;
+    opacity: 1;
+  }
 }
