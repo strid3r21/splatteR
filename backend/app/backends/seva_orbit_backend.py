@@ -381,6 +381,33 @@ class SevaOrbitBackend(SplatBackend):
                     logger.warning("VLM orbit frame critique skipped: %s", exc)
 
             gc.collect()
+            # Generate a 1-second Apple SHARP front-view point cloud to geometrically
+            # initialize gsplat so subjects start at accurate 3D depth on step 0!
+            sharp_init_ply: Path | None = None
+            if shutil.which("sharp") is not None:
+                try:
+                    if callable(progress_cb):
+                        progress_cb(52, "Running Apple SHARP for 3D geometric initialization...")
+                    sharp_in = work_dir / "sharp_init_in"
+                    sharp_out = work_dir / "sharp_init_out"
+                    sharp_in.mkdir(parents=True, exist_ok=True)
+                    sharp_out.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(frame_paths[0], sharp_in / "frame0.png")
+                    s_env = os.environ.copy()
+                    s_env.setdefault("TORCH_HOME", str(settings.CACHE_DIR / "torch"))
+                    s_env.setdefault("HF_HOME", str(settings.CACHE_DIR / "huggingface"))
+                    s_env["CUDA_VISIBLE_DEVICES"] = str(gpu_index)
+                    s_cmd = ["sharp", "predict", "-i", str(sharp_in), "-o", str(sharp_out)]
+                    if settings.SHARP_CHECKPOINT:
+                        s_cmd.extend(["-c", settings.SHARP_CHECKPOINT])
+                    s_proc = subprocess.run(s_cmd, env=s_env, capture_output=True, text=True, check=False)
+                    if s_proc.returncode == 0:
+                        plys = sorted(sharp_out.rglob("*.ply"))
+                        if plys:
+                            sharp_init_ply = plys[0]
+                except Exception as exc:
+                    logger.warning("SHARP geometric init skipped: %s", exc)
+
             if callable(progress_cb):
                 progress_cb(55, "Starting unified gsplat 3DGS training...")
             psnr = train_gsplat_from_orbit(
@@ -388,12 +415,13 @@ class SevaOrbitBackend(SplatBackend):
                 c2w_list=c2ws,
                 ks_list=ks,
                 output_ply_path=output_ply_path,
-                num_points=50_000,
+                num_points=60_000,
                 iterations=iterations,
                 scene_radius=1.6,
                 gpu_index=gpu_index,
                 progress_cb=progress_cb,
                 frame_weights=frame_weights,
+                init_sharp_ply=sharp_init_ply,
             )
 
             # Export exact viewer camera pose matching SEVA frame 0 so the 3D viewer

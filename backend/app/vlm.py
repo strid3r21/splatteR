@@ -70,8 +70,8 @@ def _encode_image_b64(img: Image.Image, max_side: int = 1024) -> str:
 
 
 def _extract_json_block(text: str) -> dict[str, Any]:
-    """Extract the first JSON object from an LLM response (handles markdown fences)."""
-    cleaned = text.strip()
+    """Extract the first JSON object from an LLM response (handles <think> & fences)."""
+    cleaned = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL | re.IGNORECASE).strip()
     fenced = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", cleaned, flags=re.DOTALL)
     if fenced:
         cleaned = fenced.group(1)

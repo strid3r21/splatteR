@@ -66,6 +66,29 @@ class TrellisBackend(SplatBackend):
         os.environ.setdefault("ATTN_BACKEND", "sdpa")
         os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
+        # We only decode 3D Gaussians (`formats=['gaussian']`), never mesh extraction.
+        # Stub optional mesh-only libs (kaolin/nvdiffrast/diffoctreerast) if absent.
+        import sys
+        import types
+
+        class _StubModule(types.ModuleType):
+            def __getattr__(self, name: str) -> Any:
+                return _StubModule(f"{self.__name__}.{name}")
+
+            def __call__(self, *args: Any, **kwargs: Any) -> Any:
+                return None
+
+        for opt_mod in (
+            "kaolin",
+            "kaolin.ops",
+            "kaolin.ops.conversions",
+            "nvdiffrast",
+            "nvdiffrast.torch",
+            "diffoctreerast",
+        ):
+            if importlib.util.find_spec(opt_mod.split(".")[0]) is None and opt_mod not in sys.modules:
+                sys.modules[opt_mod] = _StubModule(opt_mod)
+
         from trellis.pipelines import TrellisImageTo3DPipeline  # type: ignore
 
         logger.info("Loading TRELLIS pipeline on cuda:%d: %s", dev_idx, settings.TRELLIS_MODEL_ID)
@@ -104,6 +127,7 @@ class TrellisBackend(SplatBackend):
             outputs = pipeline.run(
                 image,
                 seed=seed,
+                formats=["gaussian"],
                 sparse_structure_sampler_params={"steps": sparse_steps},
                 slat_sampler_params={"steps": slat_steps},
             )
