@@ -785,6 +785,7 @@ def _video_params(
     video_mode: str = "3d_video", orbit_frames: int = 48, iterations: int = 5000,
     train_res: int = 960, subject_only: bool = True,
     clean_edges: bool = True, bg_fill: bool = True, stable_depth: bool = True,
+    target_splats: int = 500_000,
 ) -> dict[str, Any]:
     orbit = video_mode == "orbit"
     return {
@@ -799,7 +800,8 @@ def _video_params(
         "fps": max(1, min(30, int(fps))),
         "start_s": max(0.0, float(start_s)),
         "duration_s": max(0.5, min(ORBIT_MAX_S if orbit else MAX_DURATION_S, float(duration_s))),
-        "density": density if density in ("light", "standard", "dense") else "standard",
+        "density": density if density in ("light", "standard", "dense", "custom") else "standard",
+        "target_splats": max(20_000, min(1_179_648, int(target_splats))),
         "focal_35mm": max(10.0, min(200.0, float(focal_35mm))),
         "gpu_requested": gpu_index,
         "gpu_index": _resolve_gpu(gpu_index),
@@ -854,6 +856,7 @@ async def generate_video_scene(
     clean_edges: bool = Form(default=True),
     bg_fill: bool = Form(default=True),
     stable_depth: bool = Form(default=True),
+    target_splats: int = Form(default=500_000),
     user: UserRecord = Depends(get_current_user),
 ) -> SceneRecord:
     original_name = file.filename or "clip.mp4"
@@ -878,7 +881,7 @@ async def generate_video_scene(
         params = _video_params(
             fps, start_s, duration_s, density, focal_35mm, gpu_index,
             video_mode, orbit_frames, iterations, train_res, subject_only,
-            clean_edges, bg_fill, stable_depth,
+            clean_edges, bg_fill, stable_depth, target_splats,
         )
         # ffmpeg thumbnail runs off the event loop
         return await asyncio.to_thread(
@@ -925,6 +928,7 @@ async def retry_scene(
     clean_edges: bool = Form(default=True),
     bg_fill: bool = Form(default=True),
     stable_depth: bool = Form(default=True),
+    target_splats: int = Form(default=500_000),
     user: UserRecord = Depends(get_current_user),
 ) -> SceneRecord:
     """Re-run a scene's input photo (and optionally its extra photos) as a NEW scene
@@ -942,7 +946,7 @@ async def retry_scene(
         params = _video_params(
             fps, start_s, duration_s, density, focal_35mm, gpu_index,
             mode, orbit_frames, iterations, train_res, subject_only,
-            clean_edges, bg_fill, stable_depth,
+            clean_edges, bg_fill, stable_depth, target_splats,
         )
         params["retry_of"] = scene_id
         try:

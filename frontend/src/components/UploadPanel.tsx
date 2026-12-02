@@ -24,13 +24,15 @@ const PRESETS: Record<Exclude<QualityPreset, "custom">, {
   high: { rings: 3, frames: 21, steps: 50, iters: 4500 },
 };
 
-export type VideoDensity = "light" | "standard" | "dense";
+export type VideoDensity = "light" | "standard" | "dense" | "custom";
+const MAX_SPLATS_PER_FRAME = 1_179_648; // SHARP's full 2 x 768 x 768 grid
 export interface VideoOptions {
   fps: number;
   startS: number;
   durationS: number;
   density: VideoDensity;
   focal35mm: number;
+  targetSplats: number;
   mode: "3d_video" | "orbit";
   orbitFrames: number;
   iterations: number;
@@ -47,11 +49,13 @@ const VIDEO_EXT = /\.(mp4|mov|m4v|webm|mkv)$/i;
 const isVideoFile = (f: File) => f.type.startsWith("video/") || VIDEO_EXT.test(f.name);
 const MAX_VIDEO_S = 10;
 // Measured on an RTX 4070 SUPER: splats per frame and seconds per frame by density
-const DENSITY_INFO: Record<VideoDensity, { splats: number; secPerFrame: number; label: string }> = {
+const DENSITY_INFO: Record<Exclude<VideoDensity, "custom">, { splats: number; secPerFrame: number; label: string }> = {
   light: { splats: 74_000, secPerFrame: 0.9, label: "Light" },
   standard: { splats: 130_000, secPerFrame: 1.05, label: "Standard" },
   dense: { splats: 290_000, secPerFrame: 1.35, label: "Dense" },
 };
+// Fit to the measurements above: ~0.78 s + 2 µs per splat per frame
+const secPerFrameFor = (splats: number) => 0.78 + 2.0e-6 * splats;
 
 export interface GenerateOptions {
   isVideo: boolean;
@@ -138,6 +142,7 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
   const [videoDuration, setVideoDuration] = useState(MAX_VIDEO_S);
   const [videoDensity, setVideoDensity] = useState<VideoDensity>("standard");
   const [videoFocal, setVideoFocal] = useState(28);
+  const [targetSplats, setTargetSplats] = useState(500_000);
   const [clipLength, setClipLength] = useState<number | null>(null);
   const [videoKind, setVideoKind] = useState<"3d_video" | "orbit">("orbit");
   const [orbitFrames, setOrbitFrames] = useState(48);
@@ -212,7 +217,8 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
       setCleanEdges(p.clean_edges !== false);
       setBgFill(p.bg_fill !== false);
       setStableDepth(p.stable_depth !== false);
-      if (p.density === "light" || p.density === "standard" || p.density === "dense") {
+      if (typeof p.target_splats === "number") setTargetSplats(p.target_splats);
+      if (p.density === "light" || p.density === "standard" || p.density === "dense" || p.density === "custom") {
         setVideoDensity(p.density);
       }
       setClipLength(null);
@@ -282,9 +288,9 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
     (file || isRetry) && activeBackendObj?.available && !isSubmitting
   );
   const videoFrames = Math.max(1, Math.round(videoFps * videoDuration));
-  const videoInfo = DENSITY_INFO[videoDensity];
-  const videoMB = (videoFrames * videoInfo.splats * 16) / 1e6;
-  const videoMinutes = (videoFrames * videoInfo.secPerFrame + 15) / 60;
+  const splatsPerFrame = videoDensity === "custom" ? targetSplats : DENSITY_INFO[videoDensity].splats;
+  const videoMB = (videoFrames * splatsPerFrame * 16) / 1e6;
+  const videoMinutes = (videoFrames * secPerFrameFor(splatsPerFrame) + 15) / 60;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -297,6 +303,7 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
         durationS: videoDuration,
         density: videoDensity,
         focal35mm: videoFocal,
+        targetSplats,
         mode: videoKind,
         orbitFrames,
         iterations: orbitIters,
@@ -613,13 +620,32 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
                 value={videoDensity}
                 onChange={(e) => setVideoDensity(e.target.value as VideoDensity)}
               >
-                {(Object.keys(DENSITY_INFO) as VideoDensity[]).map((k) => (
+                {(Object.keys(DENSITY_INFO) as Exclude<VideoDensity, "custom">[]).map((k) => (
                   <option key={k} value={k}>
                     {DENSITY_INFO[k].label} · {Math.round(DENSITY_INFO[k].splats / 1000)}k splats
                   </option>
                 ))}
+                <option value="custom">Custom…</option>
               </select>
             </div>
+            {videoDensity === "custom" && (
+              <div className="field-group" style={{ flex: 1 }}>
+                <label htmlFor="video-splats">Splats / frame (k)</label>
+                <input
+                  id="video-splats"
+                  type="number"
+                  min={20}
+                  max={Math.floor(MAX_SPLATS_PER_FRAME / 1000)}
+                  step={10}
+                  value={Math.round(targetSplats / 1000)}
+                  onChange={(e) =>
+                    setTargetSplats(
+                      Math.min(MAX_SPLATS_PER_FRAME, Math.max(20_000, (Number(e.target.value) || 0) * 1000))
+                    )
+                  }
+                />
+              </div>
+            )}
           </div>
           <div className="field-row">
             <div className="field-group" style={{ flex: 1 }}>
@@ -660,11 +686,18 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
             </div>
           </div>
           <div className="field-hint">
-            {videoFrames} frames · ~{videoMB.toFixed(0)} MB to stream · ~
-            {videoMinutes.toFixed(1)} min on a 4070 SUPER
+            {videoFrames} frames · {Math.round(splatsPerFrame / 1000)}k splats each · ~
+            {videoMB.toFixed(0)} MB to stream · ~{videoMinutes.toFixed(1)} min on a 4070 SUPER
             {clipLength !== null && ` · clip is ${clipLength.toFixed(1)}s`}. Phone main
             cameras are ~24–28mm.
           </div>
+          {videoMB > 1500 && (
+            <div className="backend-reason">
+              ~{(videoMB / 1000).toFixed(1)} GB: the player keeps every frame in memory, which may
+              be too much for a browser tab (the Quest manages roughly 0.5–1 GB). Fewer splats, a
+              lower frame rate or a shorter clip will help.
+            </div>
+          )}
           <label className="check-row">
             <input type="checkbox" checked={bgFill} onChange={(e) => setBgFill(e.target.checked)} />
             <span>Fill behind people from other frames (fixed camera)</span>

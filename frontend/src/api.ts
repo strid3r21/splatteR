@@ -149,7 +149,9 @@ export interface VideoSettings {
   fps: number;
   startS: number;
   durationS: number;
-  density: "light" | "standard" | "dense";
+  density: "light" | "standard" | "dense" | "custom";
+  /** Splats per frame when density is "custom" (20k - 1,179,648) */
+  targetSplats?: number;
   focal35mm: number;
   gpuIndex?: number;
   /** "3d_video" = per-frame playback; "orbit" = orbit video -> one 3D scene */
@@ -169,6 +171,7 @@ function appendVideoSettings(form: FormData, v: VideoSettings): void {
   form.append("start_s", String(v.startS));
   form.append("duration_s", String(v.durationS));
   form.append("density", v.density);
+  if (v.density === "custom" && v.targetSplats) form.append("target_splats", String(Math.round(v.targetSplats)));
   form.append("focal_35mm", String(v.focal35mm));
   if (v.gpuIndex !== undefined) form.append("gpu_index", String(v.gpuIndex));
   if (v.mode) {

@@ -103,7 +103,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--frames", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
-    ap.add_argument("--stride", type=int, default=3)
+    ap.add_argument("--stride", type=float, default=3.0)
     ap.add_argument("--focal-35mm", type=float, default=28.0)
     ap.add_argument("--checkpoint", type=str, default="")
     ap.add_argument("--min-opacity", type=float, default=0.05)
@@ -143,11 +143,13 @@ def main() -> int:
         n_total = g_ndc.mean_vectors.shape[1]
         side = math.isqrt(n_total // 2)
         scale_mult = 1.0
-        if stride > 1 and 2 * side * side == n_total:
+        if stride > 1.0 and 2 * side * side == n_total:
             # Two layers on a square pixel grid (layer-major): keep every `stride`-th pixel.
-            idx = torch.arange(n_total, device=device).view(2, side, side)[:, ::stride, ::stride]
+            # Fractional strides (custom splat counts) pick the nearest grid rows/columns.
+            keep = torch.unique(torch.round(torch.arange(0, side, stride, device=device)).long().clamp(max=side - 1))
+            idx = torch.arange(n_total, device=device).view(2, side, side)[:, keep][:, :, keep]
             g_ndc = Gaussians3D(*[t[:, idx.reshape(-1)] for t in g_ndc])
-            scale_mult = float(stride)
+            scale_mult = side / float(len(keep))
         intr = torch.tensor(
             [[f_px, 0, w / 2, 0], [0, f_px, h / 2, 0], [0, 0, 1, 0], [0, 0, 0, 1]]
         ).float().to(device)
@@ -166,7 +168,7 @@ def main() -> int:
 
     images = [np.asarray(Image.open(fp).convert("RGB")) for fp in frames]
     h, w = images[0].shape[:2]
-    s = max(1, int(args.stride))
+    s = max(1.0, float(args.stride))
     stats: dict = {"clean_edges": bool(args.clean_edges)}
 
     # 1) Temporally consistent depth for the whole clip (Video Depth Anything)

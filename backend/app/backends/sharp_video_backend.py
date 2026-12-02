@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import math
 import logging
 import os
 import shutil
@@ -24,6 +25,15 @@ MAX_FPS = 30
 VIDEO_DIR_NAME = "video4d"
 # Grid thinning per density: SHARP predicts 2 x 768 x 768 splats per frame
 DENSITY_STRIDE = {"light": 4, "standard": 3, "dense": 2}
+SHARP_GRID = 768  # SHARP predicts 2 layers on a 768 x 768 grid per frame
+MIN_CUSTOM_SPLATS = 20_000
+MAX_CUSTOM_SPLATS = 2 * SHARP_GRID * SHARP_GRID  # 1,179,648: every pixel, both layers
+
+
+def stride_for_splats(target: int) -> float:
+    """Grid stride that yields ~`target` splats per frame (before opacity filtering)."""
+    target = max(MIN_CUSTOM_SPLATS, min(MAX_CUSTOM_SPLATS, int(target)))
+    return max(1.0, SHARP_GRID * math.sqrt(2.0 / target))
 REPO_ROOT = Path(__file__).resolve().parents[3]
 VDA_DIR = Path(os.getenv("SPLATTER_VDA_DIR", "/opt/video-depth-anything"))
 
@@ -70,7 +80,10 @@ class SharpVideoBackend(SplatBackend):
         start_s = max(0.0, float(params.get("start_s", 0.0)))
         duration_s = max(0.5, min(MAX_DURATION_S, float(params.get("duration_s", MAX_DURATION_S))))
         density = str(params.get("density", "standard"))
-        stride = DENSITY_STRIDE.get(density, 3)
+        if density == "custom":
+            stride = stride_for_splats(int(params.get("target_splats", 500_000)))
+        else:
+            stride = float(DENSITY_STRIDE.get(density, 3))
         focal_35mm = max(10.0, min(200.0, float(params.get("focal_35mm", 28.0))))
         gpu_index = int(params.get("gpu_index", 0))
         clean_edges = _as_bool(params.get("clean_edges", True))
@@ -120,7 +133,7 @@ class SharpVideoBackend(SplatBackend):
                 cmd = [
                     sys.executable, "-m", "backend.app.backends.sharp_video_worker",
                     "--frames", str(frames_dir), "--out", str(out_dir),
-                    "--stride", str(stride), "--focal-35mm", f"{focal_35mm:.2f}",
+                    "--stride", f"{stride:.4f}", "--focal-35mm", f"{focal_35mm:.2f}",
                     "--vda-dir", str(VDA_DIR),
                 ]
                 if clean_edges:
@@ -141,7 +154,7 @@ class SharpVideoBackend(SplatBackend):
                         report(pct, f"SHARP 3D video: frame {done}/{n_frames}")
 
                 logger.info(
-                    "3D video: %d frames @ %d fps, stride %d (%s), focal %.0fmm",
+                    "3D video: %d frames @ %d fps, stride %.2f (%s), focal %.0fmm",
                     n_frames, fps, stride, density, focal_35mm,
                 )
                 proc = run_cancellable(cmd, cancel_event, on_poll=poll, cwd=str(REPO_ROOT), env=env)
