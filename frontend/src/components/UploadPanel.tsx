@@ -63,6 +63,8 @@ export interface GenerateOptions {
   vlmCritique: boolean;
   subjectOnly: boolean;
   backdrop: boolean;
+  extendedParallax: boolean;
+  parallaxStrength: string;
 }
 
 interface UploadPanelProps {
@@ -114,6 +116,8 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
   const [vlmCritique, setVlmCritique] = useState(true);
   const [subjectOnly, setSubjectOnly] = useState(true);
   const [backdrop, setBackdrop] = useState(false);
+  const [extendedParallax, setExtendedParallax] = useState(false);
+  const [parallaxStrength, setParallaxStrength] = useState("standard");
   const [dragOver, setDragOver] = useState(false);
   const [keepExtraViews, setKeepExtraViews] = useState(true);
   const [videoFps, setVideoFps] = useState(24);
@@ -192,6 +196,8 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
     if (typeof p.vlm_critique === "boolean") setVlmCritique(p.vlm_critique);
     setSubjectOnly(typeof p.subject_only === "boolean" ? p.subject_only : true);
     setBackdrop(typeof p.backdrop === "boolean" ? p.backdrop : false);
+    setExtendedParallax(p.extended_parallax === true);
+    if (typeof p.parallax_strength === "string") setParallaxStrength(p.parallax_strength);
     if (backends.some((b) => b.id === retrySource.backend)) {
       onSelectBackend(retrySource.backend);
     }
@@ -280,6 +286,8 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
       vlmCritique,
       subjectOnly,
       backdrop: subjectOnly && backdrop,
+      extendedParallax: selectedBackend === "sharp" && extendedParallax,
+      parallaxStrength,
     };
     if (isRetry && retrySource) {
       await onRetry(retrySource.id, opts);
@@ -573,6 +581,39 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
           );
         })}
       </div>
+
+      {selectedBackend === "sharp" && (
+        <div className="extra-options">
+          <label className="check-row">
+            <input
+              type="checkbox"
+              checked={extendedParallax}
+              onChange={(e) => setExtendedParallax(e.target.checked)}
+            />
+            <span>Extended parallax (MOSS AnyPaint)</span>
+          </label>
+          <p className="field-hint">
+            Renders the splat from 4 nearby angles, inpaints what the photo can't see
+            (behind people, past the edges) and adds it, so you can look further around.
+            About a minute on a 3090; first use downloads ~30 GB of models and needs a
+            ~20 GB GPU.
+          </p>
+          {extendedParallax && (
+            <div className="field-group">
+              <label htmlFor="parallax-select">Look-around range</label>
+              <select
+                id="parallax-select"
+                value={parallaxStrength}
+                onChange={(e) => setParallaxStrength(e.target.value)}
+              >
+                <option value="subtle">Subtle · ±10°</option>
+                <option value="standard">Standard · ±15°</option>
+                <option value="wide">Wide · ±22°</option>
+              </select>
+            </div>
+          )}
+        </div>
+      )}
 
       {selectedBackend === "seva_orbit" && (
         <div className="extra-options">

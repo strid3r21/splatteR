@@ -12,8 +12,15 @@ from typing import Any
 from ..config import settings
 from ..models import CameraPreset
 from .base import SplatBackend, run_cancellable
+from .extended_parallax import extended_parallax_available, run_extended_parallax
 
 logger = logging.getLogger(__name__)
+
+
+def _as_bool(v: Any) -> bool:
+    if isinstance(v, str):
+        return v.strip().lower() in {"1", "true", "yes", "on"}
+    return bool(v)
 
 
 class SharpBackend(SplatBackend):
@@ -62,6 +69,13 @@ class SharpBackend(SplatBackend):
         env.setdefault("HF_HOME", str(settings.CACHE_DIR / "huggingface"))
         if gpu_index is not None and str(gpu_index).strip() != "":
             env["CUDA_VISIBLE_DEVICES"] = str(int(gpu_index))
+
+        if _as_bool(params.get("extended_parallax", False)):
+            ok, reason = extended_parallax_available()
+            if not ok:
+                raise RuntimeError(f"Extended parallax unavailable: {reason}")
+            run_extended_parallax(image_path, output_ply_path, params, env)
+            return
 
         with tempfile.TemporaryDirectory(prefix="splatter_sharp_") as tmp_dir:
             tmp_path = Path(tmp_dir)

@@ -120,6 +120,8 @@ export const App: React.FC = () => {
     vlmCritique: opts.vlmCritique,
     subjectOnly: opts.subjectOnly,
     backdrop: opts.backdrop,
+    extendedParallax: opts.extendedParallax,
+    parallaxStrength: opts.parallaxStrength,
   });
 
   const submitScene = async (create: () => Promise<SceneRecord>, failMsg: string) => {

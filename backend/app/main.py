@@ -44,6 +44,7 @@ logger = logging.getLogger("splatter")
 SCENE_ID_RE = re.compile(r"[0-9a-f]{12}")
 VIDEO_FILE_RE = re.compile(r"manifest\.json|f\d{4}\.sv16")
 VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".webm", ".mkv"}
+PARALLAX_STRENGTHS = {"subtle", "standard", "wide"}
 MAX_EXTRA_VIEWS = 7  # main + 7 extras = 8 inputs, SEVA's sparse-view regime (P <= 8)
 
 if not settings.ADMIN_PASSWORD_EXPLICIT:
@@ -634,6 +635,8 @@ def _settings_params(
     vlm_critique: bool,
     subject_only: bool = True,
     backdrop: bool = False,
+    extended_parallax: bool = False,
+    parallax_strength: str = "standard",
 ) -> dict[str, Any]:
     return {
         "seed": seed,
@@ -650,6 +653,8 @@ def _settings_params(
         "vlm_critique": vlm_critique,
         "subject_only": subject_only,
         "backdrop": backdrop,
+        "extended_parallax": extended_parallax,
+        "parallax_strength": parallax_strength if parallax_strength in PARALLAX_STRENGTHS else "standard",
     }
 
 
@@ -675,6 +680,8 @@ async def generate_scene(
     vlm_critique: bool = Form(default=True),
     subject_only: bool = Form(default=True),
     backdrop: bool = Form(default=False),
+    extended_parallax: bool = Form(default=False),
+    parallax_strength: str = Form(default="standard"),
     user: UserRecord = Depends(get_current_user),
 ) -> SceneRecord:
     chosen_backend_id = _resolve_backend(backend)
@@ -709,6 +716,7 @@ async def generate_scene(
     params = _settings_params(
         seed, prompt, num_frames, orbit_rings, seva_steps, iterations, gpu_index,
         use_vlm, vlm_model, float_overlays, vlm_critique, subject_only, backdrop,
+        extended_parallax, parallax_strength,
     )
     params["extra_views"] = extra_views
     return _queue_scene(
@@ -826,6 +834,8 @@ async def retry_scene(
     vlm_critique: bool = Form(default=True),
     subject_only: bool = Form(default=True),
     backdrop: bool = Form(default=False),
+    extended_parallax: bool = Form(default=False),
+    parallax_strength: str = Form(default="standard"),
     fps: int = Form(default=24),
     start_s: float = Form(default=0.0),
     duration_s: float = Form(default=MAX_DURATION_S),
@@ -877,6 +887,7 @@ async def retry_scene(
     params = _settings_params(
         seed, prompt, num_frames, orbit_rings, seva_steps, iterations, gpu_index,
         use_vlm, vlm_model, float_overlays, vlm_critique, subject_only, backdrop,
+        extended_parallax, parallax_strength,
     )
     params["extra_views"] = extra_views
     params["retry_of"] = scene_id
@@ -971,7 +982,7 @@ def get_scene_debug_sheet(
     return FileResponse(path, media_type="image/jpeg")
 
 
-DIAG_DIRS = ("seva_frames", "masks")
+DIAG_DIRS = ("seva_frames", "masks", "parallax_views")
 
 
 @app.get("/api/scenes/{scene_id}/log")

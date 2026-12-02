@@ -123,11 +123,6 @@ def _write_gaussians_ply(
         fh.write(verts.tobytes())
 
 
-def _linear_to_srgb(x: np.ndarray) -> np.ndarray:
-    x = np.clip(x, 0.0, 1.0)
-    return np.where(x <= 0.0031308, 12.92 * x, 1.055 * np.power(x, 1.0 / 2.4) - 0.055)
-
-
 def _project(pts: np.ndarray, c2w: np.ndarray, k: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """World points -> pixel (u, v) and camera depth z for an OpenCV c2w / K."""
     w2c = np.linalg.inv(c2w)
@@ -200,16 +195,16 @@ def _load_sharp_init_cloud(
             [v["x"][keep].astype(np.float32), v["y"][keep].astype(np.float32), z[keep]],
             axis=-1,
         )
-        # SHARP stores linear-light colours; training images are sRGB
+        # sharp's save_ply already converts its linear-RGB colours to sRGB
         rgb = np.clip(
-            _linear_to_srgb(np.stack(
+            np.stack(
                 [
                     v["f_dc_0"][keep].astype(np.float32) * SH_C0 + 0.5,
                     v["f_dc_1"][keep].astype(np.float32) * SH_C0 + 0.5,
                     v["f_dc_2"][keep].astype(np.float32) * SH_C0 + 0.5,
                 ],
                 axis=-1,
-            )),
+            ),
             0.02,
             0.98,
         )

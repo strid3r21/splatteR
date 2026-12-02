@@ -102,6 +102,8 @@ export interface SceneSettings {
   vlmCritique?: boolean;
   subjectOnly?: boolean;
   backdrop?: boolean;
+  extendedParallax?: boolean;
+  parallaxStrength?: string;
 }
 
 function appendSettings(form: FormData, opts: SceneSettings): void {
@@ -121,6 +123,8 @@ function appendSettings(form: FormData, opts: SceneSettings): void {
   if (opts.vlmCritique !== undefined) form.append("vlm_critique", String(opts.vlmCritique));
   if (opts.subjectOnly !== undefined) form.append("subject_only", String(opts.subjectOnly));
   if (opts.backdrop !== undefined) form.append("backdrop", String(opts.backdrop));
+  if (opts.extendedParallax !== undefined) form.append("extended_parallax", String(opts.extendedParallax));
+  if (opts.parallaxStrength) form.append("parallax_strength", opts.parallaxStrength);
 }
 
 /** Per-scene diagnostics: the generation log, and a zip with log + debug images. */
