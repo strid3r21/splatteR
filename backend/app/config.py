@@ -26,11 +26,8 @@ class Settings:
     ).resolve()
 
     # Model configuration
-    DEFAULT_BACKEND: str = os.getenv("SPLATTER_DEFAULT_BACKEND", "sharp")
+    DEFAULT_BACKEND: str = os.getenv("SPLATTER_DEFAULT_BACKEND", "seva_orbit")
     SHARP_CHECKPOINT: str | None = os.getenv("SHARP_CHECKPOINT") or None
-    TRELLIS_MODEL_ID: str = os.getenv(
-        "TRELLIS_MODEL_ID", "microsoft/TRELLIS-image-large"
-    )
     ENABLE_DEMO_BACKEND: bool = (
         os.getenv("SPLATTER_ENABLE_DEMO", "true").lower() == "true"
     )

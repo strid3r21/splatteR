@@ -26,7 +26,6 @@ from .vlm import (
     VlmClient,
     append_floating_overlays_to_ply,
     extract_and_clean_overlays,
-    merge_compositional_hero_into_scene,
 )
 
 logging.basicConfig(
@@ -174,7 +173,6 @@ def _run_generation_job(scene_id: str, backend_id: str, image_path: Path) -> Non
         use_vlm = bool(run_params.get("use_vlm", False))
         vlm_model = str(run_params.get("vlm_model") or "").strip() or None
         float_overlays = bool(run_params.get("float_overlays", True))
-        compositional = bool(run_params.get("compositional", False))
         user_prompt = str(run_params.get("prompt") or "").strip()
 
         vlm_client = VlmClient()
@@ -183,14 +181,11 @@ def _run_generation_job(scene_id: str, backend_id: str, image_path: Path) -> Non
         camera_override: dict[str, Any] = {}
         run_params["_camera_override"] = camera_override
 
-        hero_layer_bbox: list[float] | None = None
-        src_w = src_h = 0
 
         if use_vlm and vlm_client.configured:
             _report_progress(8, "VLM analyzing scene, overlays & depth layers...")
             try:
                 src_img = Image.open(image_path).convert("RGB")
-                src_w, src_h = src_img.size
                 analysis = vlm_client.analyze_scene(
                     image=src_img,
                     user_prompt=user_prompt,
@@ -214,11 +209,6 @@ def _run_generation_job(scene_id: str, backend_id: str, image_path: Path) -> Non
                     working_image_path = cleaned_path
                     vlm_meta["extracted_overlays"] = [ov.label for ov in analysis.overlays]
 
-                # Pick top hero subject bbox for optional compositional TRELLIS assembly
-                heroes = [l for l in analysis.layers if l.is_hero and len(l.bbox) == 4]
-                if heroes:
-                    heroes.sort(key=lambda l: l.depth_rank)
-                    hero_layer_bbox = heroes[0].bbox
             except Exception as exc:
                 logger.warning("VLM scene analysis failed (continuing without VLM): %s", exc)
                 vlm_meta["vlm_error"] = str(exc)
@@ -239,49 +229,6 @@ def _run_generation_job(scene_id: str, backend_id: str, image_path: Path) -> Non
                     "initial_look_at", record.camera.initial_look_at
                 ),
             )
-
-        # Optional Compositional 3DGS: crop VLM hero -> TRELLIS 360° -> merge into SHARP scene
-        if (
-            compositional
-            and backend_id == "sharp"
-            and hero_layer_bbox is not None
-            and "trellis" in BACKENDS
-            and BACKENDS["trellis"].check_availability()[0]
-        ):
-            try:
-                _report_progress(75, "Compositional 3DGS: running TRELLIS on hero subject...")
-                base_im = Image.open(working_image_path).convert("RGB")
-                bw, bh = base_im.size
-                pad = 25.0
-                x1 = int(max(0, (hero_layer_bbox[0] - pad) / 1000.0 * bw))
-                y1 = int(max(0, (hero_layer_bbox[1] - pad) / 1000.0 * bh))
-                x2 = int(min(bw, (hero_layer_bbox[2] + pad) / 1000.0 * bw))
-                y2 = int(min(bh, (hero_layer_bbox[3] + pad) / 1000.0 * bh))
-                if (x2 - x1) > 48 and (y2 - y1) > 48:
-                    hero_crop_path = storage.scene_dir(scene_id) / "hero_crop.png"
-                    hero_ply_path = storage.scene_dir(scene_id) / "hero.ply"
-                    base_im.crop((x1, y1, x2, y2)).save(hero_crop_path)
-                    BACKENDS["trellis"].generate(
-                        hero_crop_path,
-                        hero_ply_path,
-                        params={
-                            "seed": run_params.get("seed", 1),
-                            "gpu_index": run_params.get("gpu_index", 0),
-                        },
-                    )
-                    _report_progress(92, "Merging 360° hero splat into scene...")
-                    merge_compositional_hero_into_scene(
-                        scene_ply_path=output_ply,
-                        hero_ply_path=hero_ply_path,
-                        hero_bbox_norm=hero_layer_bbox,
-                        img_w=src_w or bw,
-                        img_h=src_h or bh,
-                        fov_deg=fov_deg,
-                    )
-                    vlm_meta["compositional_merged"] = True
-            except Exception as exc:
-                logger.warning("Compositional hero merge skipped: %s", exc)
-                vlm_meta["compositional_error"] = str(exc)
 
         # Append floating 3D foreground Gaussian splats for extracted overlays (e.g. timestamps)
         if floating_layers and output_ply.exists():
@@ -495,13 +442,13 @@ async def generate_scene(
     seed: int = Form(default=23),
     num_frames: int = Form(default=21),
     orbit_rings: int = Form(default=2),
+    seva_steps: int = Form(default=30),
     iterations: int = Form(default=3000),
     gpu_index: int = Form(default=0),
     use_vlm: bool = Form(default=False),
     vlm_model: str = Form(default=""),
     float_overlays: bool = Form(default=True),
     vlm_critique: bool = Form(default=True),
-    compositional: bool = Form(default=False),
     user: UserRecord = Depends(get_current_user),
 ) -> SceneRecord:
     chosen_backend_id = backend.strip() or _pick_default_backend()
@@ -575,13 +522,13 @@ async def generate_scene(
             "extra_views": extra_views,
             "num_frames": num_frames,
             "orbit_rings": orbit_rings,
+            "seva_steps": seva_steps,
             "iterations": iterations,
             "gpu_index": gpu_index,
             "use_vlm": use_vlm,
             "vlm_model": vlm_model.strip(),
             "float_overlays": float_overlays,
             "vlm_critique": vlm_critique,
-            "compositional": compositional,
         },
     )
     storage.save(record)

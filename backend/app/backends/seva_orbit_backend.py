@@ -11,6 +11,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -100,7 +101,7 @@ class SevaOrbitBackend(SplatBackend):
             return (
                 False,
                 "Stable Virtual Camera (SEVA) is not installed in this image. "
-                "Rebuild `splatter:sharp` or `splatter:trellis`.",
+                "Rebuild the splatter image.",
             )
         if importlib.util.find_spec("gsplat") is None:
             return False, "`gsplat` is not installed in this image."
@@ -177,6 +178,7 @@ class SevaOrbitBackend(SplatBackend):
         seed: int,
         orbit_video_out: Path,
         gpu_index: int = 0,
+        num_steps: int = 30,
     ) -> tuple[list[Path], np.ndarray, np.ndarray]:
         """Run SEVA `img2trajvid`: P posed input photos -> our planned target trajectory.
 
@@ -250,6 +252,8 @@ class SevaOrbitBackend(SplatBackend):
             "True",
             "--chunk_strategy",
             "interp-gt",
+            "--num_steps",
+            str(num_steps),
             "--video_save_fps",
             "10",
             "--seed",
@@ -369,9 +373,20 @@ class SevaOrbitBackend(SplatBackend):
         num_rings = max(1, min(3, int(params.get("orbit_rings", 2))))
         iterations = max(600, min(8000, int(params.get("iterations", 3000))))
         gpu_index = int(params.get("gpu_index", 0))
+        seva_steps = max(10, min(50, int(params.get("seva_steps", 30))))
         extra_views = [Path(p) for p in (params.get("extra_views") or []) if Path(p).exists()]
 
         orbit_video_out = output_ply_path.parent / "orbit.mp4"
+
+        timings: dict[str, float] = {}
+        stage_t = time.perf_counter()
+
+        def _mark(stage: str) -> None:
+            nonlocal stage_t
+            now = time.perf_counter()
+            timings[stage] = round(now - stage_t, 1)
+            stage_t = now
+            logger.info("SEVA pipeline stage '%s' took %.1fs", stage, timings[stage])
 
         with tempfile.TemporaryDirectory(prefix="splatter_seva_") as tmp_dir:
             work_dir = Path(tmp_dir)
@@ -380,6 +395,7 @@ class SevaOrbitBackend(SplatBackend):
             )
             n_inputs = len(input_paths)
             target_c2ws = plan_orbit_rings(subject_depth, frames_per_ring, num_rings)
+            _mark("prepare_inputs" + ("+vggt" if n_inputs > 1 or n_extra else ""))
 
             if callable(progress_cb):
                 progress_cb(
@@ -398,7 +414,9 @@ class SevaOrbitBackend(SplatBackend):
                 seed=seed,
                 orbit_video_out=orbit_video_out,
                 gpu_index=gpu_index,
+                num_steps=seva_steps,
             )
+            _mark(f"seva_generate({len(target_c2ws)} views, {seva_steps} steps)")
             vlm_meta = params.get("_vlm_meta")
             if isinstance(vlm_meta, dict):
                 vlm_meta["seva_input_views"] = n_inputs
@@ -470,6 +488,7 @@ class SevaOrbitBackend(SplatBackend):
                 except Exception as exc:
                     logger.warning("SHARP geometric init skipped: %s", exc)
 
+            _mark("vlm_critic+sharp_init")
             if callable(progress_cb):
                 progress_cb(55, "Starting unified gsplat 3DGS training...")
             psnr = train_gsplat_from_orbit(
@@ -486,6 +505,8 @@ class SevaOrbitBackend(SplatBackend):
                 init_sharp_ply=sharp_init_ply,
                 anchor_views=list(range(n_inputs)),
             )
+            _mark(f"gsplat_train({iterations} iters)")
+            logger.info("SEVA pipeline timings (s): %s", timings)
 
             # Export exact viewer camera pose matching SEVA frame 0 so the 3D viewer
             # opens upright on the exact front view and orbits cleanly around (0, 0, 0).
@@ -501,3 +522,4 @@ class SevaOrbitBackend(SplatBackend):
             vlm_meta = params.get("_vlm_meta")
             if isinstance(vlm_meta, dict):
                 vlm_meta["gsplat_psnr_db"] = round(psnr, 2)
+                vlm_meta["stage_timings_s"] = timings

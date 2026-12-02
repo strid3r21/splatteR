@@ -209,7 +209,7 @@ class VlmClient:
             f"User context / instructions: {user_prompt or '(none)'}\n\n"
             "Return JSON with:\n"
             '- "scene_type": one of "outdoor_group", "outdoor_scene", "indoor_room", "single_object"\n'
-            '- "recommended_backend": one of "sharp", "seva_orbit", "trellis"\n'
+            '- "recommended_backend": one of "sharp", "seva_orbit"\n'
             '- "elevation_deg": ideal camera elevation angle in degrees (float, e.g. 0 to 15)\n'
             '- "fov_deg": estimated horizontal FOV in degrees (float, e.g. 45 to 75)\n'
             '- "surroundings_description": 1-sentence description of environment & lighting\n'
@@ -465,84 +465,3 @@ def append_floating_overlays_to_ply(
     PlyData([el] + other_els, text=False).write(str(ply_path))
     logger.info("Appended %d floating overlay 3D Gaussians at z=%.2f", added, z_float)
     return added
-
-
-def merge_compositional_hero_into_scene(
-    scene_ply_path: Path,
-    hero_ply_path: Path,
-    hero_bbox_norm: list[float],
-    img_w: int,
-    img_h: int,
-    fov_deg: float = 55.0,
-) -> None:
-    """Place a TRELLIS 360° hero splat at the VLM-detected 3D depth & scale in a SHARP scene."""
-    from plyfile import PlyData, PlyElement
-
-    scene_ply = PlyData.read(str(scene_ply_path))
-    hero_ply = PlyData.read(str(hero_ply_path))
-    s_verts = np.array(scene_ply["vertex"].data, copy=True)
-    h_verts = np.array(hero_ply["vertex"].data, copy=True)
-
-    if len(h_verts) == 0 or len(s_verts) == 0:
-        return
-
-    # Project scene splats into image space to estimate the hero bbox's median 3D depth
-    focal = (0.5 * img_w) / math.tan(math.radians(fov_deg) * 0.5)
-    sz = s_verts["z"].astype(np.float32)
-    valid = sz > 0.1
-    u = (s_verts["x"][valid] / sz[valid]) * focal + img_w * 0.5
-    v = (s_verts["y"][valid] / sz[valid]) * focal + img_h * 0.5
-
-    x1 = hero_bbox_norm[0] / 1000.0 * img_w
-    y1 = hero_bbox_norm[1] / 1000.0 * img_h
-    x2 = hero_bbox_norm[2] / 1000.0 * img_w
-    y2 = hero_bbox_norm[3] / 1000.0 * img_h
-
-    in_box = (u >= x1) & (u <= x2) & (v >= y1) & (v <= y2)
-    if in_box.sum() > 50:
-        target_z = float(np.median(sz[valid][in_box]))
-    else:
-        target_z = float(np.median(sz[valid])) if valid.any() else 2.2
-
-    cx_px = 0.5 * (x1 + x2)
-    cy_px = 0.5 * (y1 + y2)
-    target_x = ((cx_px - img_w * 0.5) / focal) * target_z
-    target_y = ((cy_px - img_h * 0.5) / focal) * target_z
-    target_world_h = ((y2 - y1) / focal) * target_z
-
-    # Normalize hero splat size and convert TRELLIS Z-up -> OpenCV Y-down
-    hx = h_verts["x"].astype(np.float32)
-    hy = h_verts["y"].astype(np.float32)
-    hz = h_verts["z"].astype(np.float32)
-    # TRELLIS (x, y, z) where z is up -> OpenCV (x, -z, y)
-    ox, oy, oz = hx, -hz, hy
-
-    h_span = max(float(np.percentile(oy, 95) - np.percentile(oy, 5)), 1e-3)
-    scale_f = float(np.clip(target_world_h / h_span, 0.05, 10.0))
-    log_sf = math.log(scale_f)
-
-    placed = np.zeros(len(h_verts), dtype=s_verts.dtype)
-    placed["x"] = (ox - np.median(ox)) * scale_f + target_x
-    placed["y"] = (oy - np.median(oy)) * scale_f + target_y
-    placed["z"] = (oz - np.median(oz)) * scale_f + target_z
-
-    for field in ("f_dc_0", "f_dc_1", "f_dc_2", "opacity"):
-        if field in placed.dtype.names and field in h_verts.dtype.names:
-            placed[field] = h_verts[field]
-    for field in ("scale_0", "scale_1", "scale_2"):
-        if field in placed.dtype.names and field in h_verts.dtype.names:
-            placed[field] = h_verts[field] + log_sf
-    if "rot_0" in placed.dtype.names:
-        placed["rot_0"] = 1.0
-
-    merged = np.concatenate([s_verts, placed], axis=0)
-    el = PlyElement.describe(merged, "vertex")
-    other_els = [e for e in scene_ply.elements if e.name != "vertex"]
-    PlyData([el] + other_els, text=False).write(str(scene_ply_path))
-    logger.info(
-        "Compositional merge: placed %d TRELLIS hero Gaussians at (%.2f, %.2f, %.2f)",
-        len(placed),
-        target_x,
-        target_y,
-        target_z,
-    )

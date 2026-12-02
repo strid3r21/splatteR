@@ -18,20 +18,30 @@ SH_C0 = 0.28209479177387814
 
 
 def _ssim_loss(pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
-    """Fast 3-channel SSIM loss on (H, W, 3) float tensors in [0, 1]."""
+    """Standard 3DGS SSIM loss (11x11 Gaussian window, sigma 1.5) on (H, W, 3) in [0, 1].
+
+    Replaces an earlier 5x5 box-filter variant that broke optimization outright: on a
+    synthetic scene with exact cameras it capped training at ~9.5 dB PSNR (vs ~27 dB
+    with this implementation and ~40 dB once the colour learning rate is also fixed).
+    """
+    channels = 3
+    coords = torch.arange(11, device=pred.device, dtype=pred.dtype) - 5
+    g = torch.exp(-(coords**2) / (2 * 1.5**2))
+    g = g / g.sum()
+    window = (g[:, None] @ g[None, :]).expand(channels, 1, 11, 11).contiguous()
     x = pred.permute(2, 0, 1).unsqueeze(0)
     y = target.permute(2, 0, 1).unsqueeze(0)
+    mu_x = F.conv2d(x, window, padding=5, groups=channels)
+    mu_y = F.conv2d(y, window, padding=5, groups=channels)
+    sigma_x = F.conv2d(x * x, window, padding=5, groups=channels) - mu_x**2
+    sigma_y = F.conv2d(y * y, window, padding=5, groups=channels) - mu_y**2
+    sigma_xy = F.conv2d(x * y, window, padding=5, groups=channels) - mu_x * mu_y
     c1 = 0.01**2
     c2 = 0.03**2
-    mu_x = F.avg_pool2d(x, 5, stride=1, padding=2)
-    mu_y = F.avg_pool2d(y, 5, stride=1, padding=2)
-    sigma_x = F.avg_pool2d(x * x, 5, stride=1, padding=2) - mu_x * mu_x
-    sigma_y = F.avg_pool2d(y * y, 5, stride=1, padding=2) - mu_y * mu_y
-    sigma_xy = F.avg_pool2d(x * y, 5, stride=1, padding=2) - mu_x * mu_y
-    ssim_map = ((2.0 * mu_x * mu_y + c1) * (2.0 * sigma_xy + c2)) / (
-        (mu_x * mu_x + mu_y * mu_y + c1) * (sigma_x + sigma_y + c2) + 1e-8
+    ssim_map = ((2 * mu_x * mu_y + c1) * (2 * sigma_xy + c2)) / (
+        (mu_x**2 + mu_y**2 + c1) * (sigma_x + sigma_y + c2)
     )
-    return (1.0 - ssim_map).mean()
+    return 1.0 - ssim_map.mean()
 
 
 def _write_gaussians_ply(
@@ -316,7 +326,9 @@ def train_gsplat_from_orbit(
         "scales": torch.optim.Adam([params["scales"]], lr=3.0e-3),
         "quats": torch.optim.Adam([params["quats"]], lr=8.0e-4),
         "opacities": torch.optim.Adam([params["opacities"]], lr=3.5e-2),
-        "colors": torch.optim.Adam([params["colors"]], lr=2.5e-3),
+        # Colours are sigmoid(logits): the sigmoid squashes gradients, so this needs a
+        # much higher LR than raw-RGB colours (2.5e-3 here cost ~12 dB on synthetic tests).
+        "colors": torch.optim.Adam([params["colors"]], lr=2.5e-2),
     }
 
     # Gentler densification without mid-run opacity resets (short sparse-view training)
@@ -450,6 +462,7 @@ def train_gsplat_from_orbit(
             )
 
     psnr_vals: list[float] = []
+    psnr_export_vals: list[float] = []
     with torch.no_grad():
         quats_norm = F.normalize(params["quats"], dim=-1)
         scales_clamped = torch.clamp(params["scales"], min_log_scale, max_log_scale)
@@ -457,29 +470,54 @@ def train_gsplat_from_orbit(
         opacities_sig = torch.sigmoid(params["opacities"])
         colors_sig = torch.sigmoid(params["colors"])
 
-        eval_indices = np.linspace(0, n_views - 1, min(6, n_views), dtype=int)
-        for v_idx in eval_indices:
-            renders, _, _ = rasterization(
-                means=params["means"],
-                quats=quats_norm,
-                scales=scales_exp,
-                opacities=opacities_sig,
-                colors=colors_sig,
-                viewmats=viewmats[v_idx : v_idx + 1],
-                Ks=ks_t[v_idx : v_idx + 1],
+        # Gentle final cleanup. Only drop splats that are effectively invisible or sit
+        # right in front of a lens. (A previous aggressive filter — opacity < 0.04 and
+        # aspect > 8 — deleted the faint layered and elongated edge splats the image
+        # depends on, producing black outlines, blown-out colour and see-through holes
+        # that the pre-cleanup PSNR never showed.)
+        dists_to_cams = torch.cdist(params["means"], cam_positions).min(dim=-1).values
+        keep = (opacities_sig > 0.005) & (dists_to_cams >= min_cam_clearance)
+
+        def _render(mask: torch.Tensor, v: int) -> torch.Tensor:
+            out, _, _ = rasterization(
+                means=params["means"][mask],
+                quats=quats_norm[mask],
+                scales=scales_exp[mask],
+                opacities=opacities_sig[mask],
+                colors=colors_sig[mask],
+                viewmats=viewmats[v : v + 1],
+                Ks=ks_t[v : v + 1],
                 width=img_w,
                 height=img_h,
                 packed=False,
             )
-            mse = float(F.mse_loss(renders[0], gt_images[v_idx]).item())
-            psnr_vals.append(-10.0 * math.log10(max(mse, 1e-8)))
+            return out[0].clamp(0.0, 1.0)
 
-        # Final cleanup: drop transparent floaters, near-lens splats, and extreme needles
-        dists_to_cams = torch.cdist(params["means"], cam_positions).min(dim=-1).values
-        aspect = scales_exp.max(dim=-1).values / (scales_exp.min(dim=-1).values + 1e-6)
-        keep = (opacities_sig > 0.04) & (dists_to_cams >= min_cam_clearance) & (aspect < 8.0)
-        if int(keep.sum().item()) < 1000:
-            keep = opacities_sig > 0.02
+        def _psnr(a: torch.Tensor, b: torch.Tensor) -> float:
+            return -10.0 * math.log10(max(float(F.mse_loss(a, b).item()), 1e-8))
+
+        all_mask = torch.ones_like(keep)
+        eval_indices = sorted(
+            set(np.linspace(0, n_views - 1, min(6, n_views), dtype=int).tolist()) | set(anchors)
+        )
+        debug_rows: list[np.ndarray] = []
+        for v_idx in eval_indices:
+            full = _render(all_mask, v_idx)
+            exported = _render(keep, v_idx)
+            psnr_vals.append(_psnr(full, gt_images[v_idx]))
+            psnr_export_vals.append(_psnr(exported, gt_images[v_idx]))
+            if len(debug_rows) < 4:
+                row = torch.cat([gt_images[v_idx], full, exported], dim=1)
+                debug_rows.append((row.cpu().numpy() * 255).astype(np.uint8))
+
+        # Side-by-side "ground truth | trained | exported" sheet for diagnosing results
+        try:
+            if debug_rows:
+                Image.fromarray(np.concatenate(debug_rows, axis=0)).save(
+                    output_ply_path.parent / "debug_views.jpg", quality=88
+                )
+        except Exception as exc:
+            logger.warning("Could not save gsplat debug sheet: %s", exc)
 
         means_np = params["means"][keep].detach().cpu().numpy()
         colors_np = colors_sig[keep].detach().cpu().numpy()
@@ -487,7 +525,13 @@ def train_gsplat_from_orbit(
         scales_np = scales_clamped[keep].detach().cpu().numpy()
         quats_np = quats_norm[keep].detach().cpu().numpy()
 
-    mean_psnr = float(np.mean(psnr_vals)) if psnr_vals else 0.0
+    logger.info(
+        "gsplat PSNR per eval view (trained / exported): %s",
+        ", ".join(
+            f"v{v}={a:.1f}/{b:.1f}" for v, a, b in zip(eval_indices, psnr_vals, psnr_export_vals)
+        ),
+    )
+    mean_psnr = float(np.mean(psnr_export_vals)) if psnr_export_vals else 0.0
     if psnr_vals and mean_psnr < 16.0:
         logger.warning(
             "gsplat training PSNR is very low (%.2f dB) — the splat cannot reproduce its own "
@@ -507,9 +551,10 @@ def train_gsplat_from_orbit(
         quats_wxyz=quats_np,
     )
     logger.info(
-        "Exported %d unified 3D Gaussians (mean PSNR=%.2f dB) to %s",
+        "Exported %d unified 3D Gaussians (mean PSNR=%.2f dB exported, %.2f dB trained) to %s",
         len(means_np),
         mean_psnr,
+        float(np.mean(psnr_vals)) if psnr_vals else 0.0,
         output_ply_path,
     )
 

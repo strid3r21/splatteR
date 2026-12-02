@@ -8,7 +8,7 @@
   <Privileged>false</Privileged>
   <Support>https://github.com/strid3r21/splatteR/issues</Support>
   <Project>https://github.com/strid3r21/splatteR</Project>
-  <Overview>splatteR — Image-to-3D Gaussian Splat studio with an interactive WebGL 3D viewer. Supports Apple SHARP (fast scenes), SEVA 360° Orbit + gsplat (360° multi-view around subjects), and Microsoft TRELLIS (360° objects), with in-app GPU selection for multi-GPU systems.</Overview>
+  <Overview>splatteR — Image-to-3D Gaussian Splat studio with an interactive WebGL 3D viewer. Supports SEVA multi-ring orbit + gsplat (3D around subjects, optional extra photos for likeness) and Apple SHARP (fast scenes), with in-app GPU selection for multi-GPU systems.</Overview>
   <Category>MediaApp:Photos Tools:</Category>
   <WebUI>http://[IP]:[PORT:7077]/</WebUI>
   <TemplateURL>https://raw.githubusercontent.com/strid3r21/splatteR/main/unraid/splatter-unraid.xml</TemplateURL>
@@ -30,5 +30,5 @@
   <Config Name="VLM Model Alias" Target="SPLATTER_VLM_MODEL" Default="" Mode="" Description="Default Vision-LLM model name in llama-swap (e.g. qwen2.5-vl-7b)" Type="Variable" Display="always" Required="false" Mask="false"></Config>
   <Config Name="VLM API Key" Target="SPLATTER_VLM_API_KEY" Default="" Mode="" Description="Bearer API key for your llama-swap / VLM endpoint (optional if unauthenticated)" Type="Variable" Display="always" Required="false" Mask="true"></Config>
   <Config Name="NVIDIA Visible Devices" Target="NVIDIA_VISIBLE_DEVICES" Default="all" Mode="" Description="Use 'all' to select between both RTX 3090s in the Web UI, or paste a single GPU UUID to pin one card" Type="Variable" Display="always" Required="true" Mask="false">all</Config>
-  <Config Name="Default Backend" Target="SPLATTER_DEFAULT_BACKEND" Default="sharp" Mode="" Description="Default generation model: sharp, seva_orbit, trellis, or demo" Type="Variable" Display="always" Required="false" Mask="false">sharp</Config>
+  <Config Name="Default Backend" Target="SPLATTER_DEFAULT_BACKEND" Default="seva_orbit" Mode="" Description="Default generation model: seva_orbit, sharp, or demo" Type="Variable" Display="always" Required="false" Mask="false">seva_orbit</Config>
 </Container>

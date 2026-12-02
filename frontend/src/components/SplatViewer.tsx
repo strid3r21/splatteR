@@ -27,7 +27,7 @@ type UpAxisPreset = {
 const UP_AXIS_PRESETS: UpAxisPreset[] = [
   { label: "Y-Down (SHARP / OpenCV)", up: [0, -1, 0] },
   { label: "Y-Up (OpenGL)", up: [0, 1, 0] },
-  { label: "Z-Up (TRELLIS)", up: [0, 0, 1] },
+  { label: "Z-Up", up: [0, 0, 1] },
 ];
 
 function matchUpIndex(up: [number, number, number] | undefined): number {
@@ -466,11 +466,6 @@ export const SplatViewer: React.FC<SplatViewerProps> = ({ scene }) => {
               <div>
                 <strong>SEVA Critic:</strong> filtered{" "}
                 {scene.vlm_analysis.critic_dropped_frames} drifted frame(s)
-              </div>
-            )}
-            {scene.vlm_analysis.compositional_merged && (
-              <div>
-                <strong>Compositional 3DGS:</strong> Merged 360° TRELLIS hero
               </div>
             )}
             {scene.vlm_analysis.notes && (

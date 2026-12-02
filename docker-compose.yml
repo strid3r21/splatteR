@@ -1,49 +1,16 @@
 services:
-  # Default: Apple SHARP (ml-sharp) — fits comfortably on RTX 4070S 12GB & RTX 3090 24GB
+  # SEVA multi-ring orbit + gsplat (and Apple SHARP). SEVA needs ~9 GB VRAM free.
   splatter:
     build:
       context: .
-      dockerfile: docker/Dockerfile.sharp
-    image: splatter:sharp
+      dockerfile: docker/Dockerfile
+    image: splatter:latest
     container_name: splatter
     restart: unless-stopped
     ports:
       - "${SPLATTER_PORT:-7077}:8080"
     environment:
-      - SPLATTER_DEFAULT_BACKEND=sharp
-      - SPLATTER_ENABLE_DEMO=true
-      - SPLATTER_ADMIN_USER=${SPLATTER_ADMIN_USER:-admin}
-      - SPLATTER_ADMIN_PASSWORD=${SPLATTER_ADMIN_PASSWORD:-splatter}
-      - SPLATTER_VLM_API_URL=${SPLATTER_VLM_API_URL:-}
-      - SPLATTER_VLM_MODEL=${SPLATTER_VLM_MODEL:-}
-      - SPLATTER_VLM_API_KEY=${SPLATTER_VLM_API_KEY:-not-needed}
-      - HF_TOKEN=${HF_TOKEN:-}
-      - NVIDIA_VISIBLE_DEVICES=${NVIDIA_VISIBLE_DEVICES:-all}
-    volumes:
-      - splatter_data:/data
-      - splatter_cache:/cache
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: all
-              capabilities: [gpu]
-
-  # Optional high-VRAM profile: SHARP + Microsoft TRELLIS (ideal for 24GB RTX 3090s on Unraid)
-  # Run with: docker compose --profile trellis up -d --build splatter-trellis
-  splatter-trellis:
-    profiles: ["trellis"]
-    build:
-      context: .
-      dockerfile: docker/Dockerfile.trellis
-    image: splatter:trellis
-    container_name: splatter-trellis
-    restart: unless-stopped
-    ports:
-      - "${SPLATTER_TRELLIS_PORT:-7077}:8080"
-    environment:
-      - SPLATTER_DEFAULT_BACKEND=sharp
+      - SPLATTER_DEFAULT_BACKEND=seva_orbit
       - SPLATTER_ENABLE_DEMO=true
       - SPLATTER_ADMIN_USER=${SPLATTER_ADMIN_USER:-admin}
       - SPLATTER_ADMIN_PASSWORD=${SPLATTER_ADMIN_PASSWORD:-splatter}

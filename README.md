@@ -5,9 +5,8 @@ A Dockerized Web GUI for turning images into interactive **3D Gaussian Splats** 
 ## Features
 
 - **Model Switcher**:
-  - **Apple SHARP** *(default)* — Fast single-photo 3D scene (~1s, ~6–8 GB VRAM; great on RTX 4070S 12 GB & RTX 3090).
-  - **SEVA 360° Orbit** — Outside-in 360° orbit around subjects using Stability AI's **Stable Virtual Camera (SEVA)** + unified **`gsplat`** 3DGS training (fits on a single **24 GB RTX 3090**; supports optional labeled Left / Right / Back reference views; requires `HF_TOKEN`).
-  - **Microsoft TRELLIS** *(optional `trellis` image)* — Full 360° isolated object Gaussian Splat (fits on a single **24 GB RTX 3090**).
+  - **SEVA Orbit** *(default)* — Outside-in multi-ring orbit (1–3 camera heights) around the subject using Stability AI's **Stable Virtual Camera (SEVA)** + **`gsplat`** 3DGS training. Optional extra photos of the subject (any angle) are registered with **VGGT** and condition SEVA to keep the subject's likeness. Needs ~9 GB free VRAM and `HF_TOKEN`.
+  - **Apple SHARP** — Fast single-photo 3D scene (~1s, ~6–8 GB VRAM).
   - **Quick Preview** — Instant CPU-only relief splat for viewer testing.
 - **Multi-GPU Selector:** Automatically shows a **Target GPU** selector (`GPU 0` / `GPU 1`) when multiple GPUs are exposed to the container (e.g. dual RTX 3090 Unraid server).
 - **Interactive WebGL 3D Viewer** (`@mkkellogg/gaussian-splats-3d` + Three.js): Orbit, pan, zoom, Auto-Orbit, Reset View, Up-Axis switcher, Fullscreen, `.ply` import/export, and source/orbit video preview.
@@ -33,8 +32,7 @@ Open **http://localhost:7077**.
 ## Unraid Deployment (Dual RTX 3090 — Auto-Updates via GHCR)
 
 Every push to `main` automatically builds and publishes updated Docker images to GitHub Container Registry:
-- `ghcr.io/strid3r21/splatter:latest` / `:trellis` — Full image (SHARP + SEVA 360° Orbit + TRELLIS)
-- `ghcr.io/strid3r21/splatter:sharp` — Lighter image (SHARP + SEVA 360° Orbit)
+- `ghcr.io/strid3r21/splatter:latest` — SEVA Orbit + gsplat + VGGT + Apple SHARP
 
 1. Ensure the **Nvidia Driver** plugin is installed on Unraid.
 2. In the Unraid terminal, download the template directly to your flash drive:

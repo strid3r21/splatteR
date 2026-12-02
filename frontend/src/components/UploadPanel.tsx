@@ -12,13 +12,13 @@ export interface GenerateOptions {
   seed: number;
   numFrames: number;
   orbitRings: number;
+  sevaSteps: number;
   iterations: number;
   gpuIndex: number;
   useVlm: boolean;
   vlmModel: string;
   floatOverlays: boolean;
   vlmCritique: boolean;
-  compositional: boolean;
 }
 
 interface UploadPanelProps {
@@ -51,13 +51,13 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
   const [seed, setSeed] = useState(23);
   const [numFrames, setNumFrames] = useState(21);
   const [orbitRings, setOrbitRings] = useState(2);
+  const [sevaSteps, setSevaSteps] = useState(30);
   const [iterations, setIterations] = useState(3000);
   const [gpuIndex, setGpuIndex] = useState(0);
   const [useVlm, setUseVlm] = useState(false);
   const [vlmModel, setVlmModel] = useState("");
   const [floatOverlays, setFloatOverlays] = useState(true);
   const [vlmCritique, setVlmCritique] = useState(true);
-  const [compositional, setCompositional] = useState(false);
   const [dragOver, setDragOver] = useState(false);
 
   useEffect(() => {
@@ -110,13 +110,13 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
       seed,
       numFrames,
       orbitRings,
+      sevaSteps,
       iterations,
       gpuIndex,
       useVlm: Boolean(vlm?.configured && useVlm),
       vlmModel: vlmModel.trim(),
       floatOverlays,
       vlmCritique,
-      compositional,
     });
   };
 
@@ -291,6 +291,18 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
                 <option value={3}>3 rings · adds 12° below (slowest)</option>
               </select>
             </div>
+            <div className="field-group" style={{ flex: 1 }}>
+              <label htmlFor="seva-steps-select">SEVA Steps</label>
+              <select
+                id="seva-steps-select"
+                value={sevaSteps}
+                onChange={(e) => setSevaSteps(Number(e.target.value))}
+              >
+                <option value={20}>20 (fastest)</option>
+                <option value={30}>30 (balanced)</option>
+                <option value={50}>50 (best)</option>
+              </select>
+            </div>
           </div>
           <div className="field-row">
             <div className="field-group" style={{ flex: 1 }}>
@@ -333,18 +345,6 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
         </div>
       )}
 
-      {selectedBackend === "trellis" && (
-        <div className="field-group" style={{ marginTop: 10 }}>
-          <label htmlFor="seed-input">Random Seed</label>
-          <input
-            id="seed-input"
-            type="number"
-            value={seed}
-            onChange={(e) => setSeed(Number(e.target.value) || 1)}
-          />
-        </div>
-      )}
-
       {gpus.length > 1 && (
         <div className="field-group" style={{ marginTop: 10 }}>
           <label htmlFor="gpu-select">Target GPU</label>
@@ -381,7 +381,7 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
         {!vlm?.configured ? (
           <div className="vlm-hint">
             Set <code>SPLATTER_VLM_API_URL</code> in Unraid template to enable VLM
-            overlay lifting, SEVA frame critique &amp; compositional 3DGS.
+            overlay lifting &amp; SEVA frame critique.
           </div>
         ) : (
           useVlm && (
@@ -434,17 +434,6 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
                 </label>
               )}
 
-              {selectedBackend === "sharp" &&
-                backends.some((b) => b.id === "trellis" && b.available) && (
-                  <label className="check-row">
-                    <input
-                      type="checkbox"
-                      checked={compositional}
-                      onChange={(e) => setCompositional(e.target.checked)}
-                    />
-                    <span>Compositional 360° Hero (SHARP + TRELLIS)</span>
-                  </label>
-                )}
             </div>
           )
         )}

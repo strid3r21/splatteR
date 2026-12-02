@@ -32,7 +32,7 @@ export const App: React.FC = () => {
   const [showUsersModal, setShowUsersModal] = useState(false);
 
   const [system, setSystem] = useState<SystemInfo | null>(null);
-  const [selectedBackend, setSelectedBackend] = useState<string>("sharp");
+  const [selectedBackend, setSelectedBackend] = useState<string>("seva_orbit");
   const [scenes, setScenes] = useState<SceneRecord[]>([]);
   const [selectedSceneId, setSelectedSceneId] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -111,13 +111,13 @@ export const App: React.FC = () => {
         seed: opts.seed,
         numFrames: opts.numFrames,
         orbitRings: opts.orbitRings,
+        sevaSteps: opts.sevaSteps,
         iterations: opts.iterations,
         gpuIndex: opts.gpuIndex,
         useVlm: opts.useVlm,
         vlmModel: opts.vlmModel,
         floatOverlays: opts.floatOverlays,
         vlmCritique: opts.vlmCritique,
-        compositional: opts.compositional,
       });
       setScenes((prev) => [created, ...prev]);
       setSelectedSceneId(created.id);
