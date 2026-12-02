@@ -128,12 +128,42 @@ export async function generateScene(opts: SceneSettings & { file: File }): Promi
   return res.json();
 }
 
+export interface VideoSettings {
+  name?: string;
+  fps: number;
+  startS: number;
+  durationS: number;
+  density: "light" | "standard" | "dense";
+  focal35mm: number;
+  gpuIndex?: number;
+}
+
+function appendVideoSettings(form: FormData, v: VideoSettings): void {
+  if (v.name) form.append("name", v.name);
+  form.append("fps", String(v.fps));
+  form.append("start_s", String(v.startS));
+  form.append("duration_s", String(v.durationS));
+  form.append("density", v.density);
+  form.append("focal_35mm", String(v.focal35mm));
+  if (v.gpuIndex !== undefined) form.append("gpu_index", String(v.gpuIndex));
+}
+
+export async function generateVideoScene(file: File, v: VideoSettings): Promise<SceneRecord> {
+  const form = new FormData();
+  form.append("file", file);
+  appendVideoSettings(form, v);
+  const res = await fetch("/api/scenes/generate-video", { method: "POST", body: form });
+  if (!res.ok) throw new Error(await parseError(res));
+  return res.json();
+}
+
 export async function retryScene(
   sceneId: string,
-  opts: SceneSettings & { keepExtraViews: boolean }
+  opts: SceneSettings & { keepExtraViews: boolean; video?: VideoSettings }
 ): Promise<SceneRecord> {
   const form = new FormData();
   appendSettings(form, opts);
+  if (opts.video) appendVideoSettings(form, opts.video);
   form.append("keep_extra_views", String(opts.keepExtraViews));
   const res = await fetch(`/api/scenes/${encodeURIComponent(sceneId)}/retry`, {
     method: "POST",

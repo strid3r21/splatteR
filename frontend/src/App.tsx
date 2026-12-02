@@ -17,6 +17,7 @@ import {
   fetchScenes,
   fetchSystemInfo,
   generateScene,
+  generateVideoScene,
   importPlyFile,
   logout,
   retryScene,
@@ -26,6 +27,7 @@ import { GalleryPanel } from "./components/GalleryPanel";
 import { LoginScreen } from "./components/LoginScreen";
 import { SplatViewer } from "./components/SplatViewer";
 import { UploadPanel, type GenerateOptions } from "./components/UploadPanel";
+import { VideoSplatPlayer } from "./components/VideoSplatPlayer";
 import type { SceneRecord, SystemInfo, UserInfo } from "./types";
 
 export const App: React.FC = () => {
@@ -136,6 +138,13 @@ export const App: React.FC = () => {
   const handleGenerate = async (opts: GenerateOptions) => {
     if (!opts.file) return;
     const file = opts.file;
+    if (opts.isVideo) {
+      await submitScene(
+        () => generateVideoScene(file, { ...opts.video, name: opts.name, gpuIndex: opts.gpuIndex }),
+        "Failed to start 3D video generation."
+      );
+      return;
+    }
     await submitScene(
       () => generateScene({ ...settingsFrom(opts), file }),
       "Failed to start generation."
@@ -144,7 +153,12 @@ export const App: React.FC = () => {
 
   const handleRetry = async (sourceId: string, opts: GenerateOptions) => {
     await submitScene(
-      () => retryScene(sourceId, { ...settingsFrom(opts), keepExtraViews: opts.keepExtraViews }),
+      () =>
+        retryScene(sourceId, {
+          ...settingsFrom(opts),
+          keepExtraViews: opts.keepExtraViews,
+          video: opts.isVideo ? { ...opts.video, gpuIndex: opts.gpuIndex } : undefined,
+        }),
       "Failed to start retry."
     );
   };
@@ -317,11 +331,17 @@ export const App: React.FC = () => {
         )}
 
         <main className="viewport-area">
-          <SplatViewer
-            scene={selectedScene}
-            onCancel={(id) => void handleCancel(id)}
-            onRetry={handleStartRetry}
-          />
+          {selectedScene?.kind === "video" &&
+          selectedScene.status === "completed" &&
+          selectedScene.video_url ? (
+            <VideoSplatPlayer key={selectedScene.id} scene={selectedScene} />
+          ) : (
+            <SplatViewer
+              scene={selectedScene}
+              onCancel={(id) => void handleCancel(id)}
+              onRetry={handleStartRetry}
+            />
+          )}
         </main>
       </div>
 

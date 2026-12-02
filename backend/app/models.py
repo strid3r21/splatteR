@@ -12,6 +12,9 @@ class CameraPreset(BaseModel):
     camera_up: list[float] = Field(default_factory=lambda: [0.0, -1.0, 0.0])
     initial_position: list[float] = Field(default_factory=lambda: [0.0, 0.0, -0.5])
     initial_look_at: list[float] = Field(default_factory=lambda: [0.0, 0.0, 2.5])
+    # Optional orbit-distance limit: beyond it the viewer would see parts of the splat
+    # that no training view covered (e.g. the back of the background shell).
+    max_distance: float | None = None
 
 
 class BackendInfo(BaseModel):
@@ -22,6 +25,7 @@ class BackendInfo(BaseModel):
     reason: str | None = None
     recommended_vram_gb: int
     scene_type: Literal["scene", "object", "preview"]
+    input_type: Literal["image", "video"] = "image"
     default_camera: CameraPreset
 
 
@@ -53,6 +57,7 @@ class SceneRecord(BaseModel):
     name: str
     owner: str = "admin"
     backend: str
+    kind: Literal["image", "video"] = "image"
     status: Literal["queued", "running", "completed", "failed", "cancelled"]
     progress: int = 0
     stage: str | None = None
@@ -64,6 +69,9 @@ class SceneRecord(BaseModel):
     orbit_url: str | None = None
     ply_url: str | None = None
     ply_size_bytes: int | None = None
+    video_url: str | None = None  # SV16 3D-video manifest
+    video_size_bytes: int | None = None
+    source_video_url: str | None = None
     camera: CameraPreset = Field(default_factory=CameraPreset)
     params: dict[str, object] = Field(default_factory=dict)
     vlm_analysis: dict[str, object] | None = None

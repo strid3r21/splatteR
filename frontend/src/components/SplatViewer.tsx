@@ -167,6 +167,9 @@ export const SplatViewer: React.FC<SplatViewerProps> = ({ scene, onCancel, onRet
 
         viewer.start();
         if (viewer.controls) {
+          if (scene.camera.max_distance) {
+            viewer.controls.maxDistance = scene.camera.max_distance;
+          }
           viewer.controls.autoRotate = autoRotate;
           viewer.controls.autoRotateSpeed = 1.4;
           viewer.controls.enableDamping = true;

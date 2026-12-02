@@ -2,6 +2,7 @@ export interface CameraPreset {
   camera_up: [number, number, number];
   initial_position: [number, number, number];
   initial_look_at: [number, number, number];
+  max_distance?: number | null;
 }
 
 export interface BackendInfo {
@@ -12,6 +13,7 @@ export interface BackendInfo {
   reason?: string | null;
   recommended_vram_gb: number;
   scene_type: "scene" | "object" | "preview";
+  input_type?: "image" | "video";
   default_camera: CameraPreset;
 }
 
@@ -50,6 +52,7 @@ export interface SceneRecord {
   name: string;
   owner: string;
   backend: string;
+  kind?: "image" | "video";
   status: "queued" | "running" | "completed" | "failed" | "cancelled";
   progress?: number;
   stage?: string | null;
@@ -61,6 +64,9 @@ export interface SceneRecord {
   orbit_url?: string | null;
   ply_url?: string | null;
   ply_size_bytes?: number | null;
+  video_url?: string | null;
+  video_size_bytes?: number | null;
+  source_video_url?: string | null;
   camera: CameraPreset;
   params: Record<string, unknown>;
   vlm_analysis?: Record<string, any> | null;

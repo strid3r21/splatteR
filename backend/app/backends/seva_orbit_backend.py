@@ -32,6 +32,22 @@ SEVA_T = 21  # SEVA's default context window (frames per forward pass)
 OPENCV_TO_OPENGL = np.diag([1.0, -1.0, -1.0, 1.0]).astype(np.float32)
 
 
+def _save_seva_frames(
+    out_dir: Path, frame_paths: list[Path], c2ws: np.ndarray, ks: np.ndarray
+) -> None:
+    """Keep SEVA's posed frames (JPEG + cameras.json) with the scene for diagnosis/retraining."""
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        cams = []
+        for i, (p, c2w, k) in enumerate(zip(frame_paths, c2ws, ks)):
+            name = f"{i:03d}.jpg"
+            Image.open(p).convert("RGB").save(out_dir / name, quality=90)
+            cams.append({"file": name, "c2w_opencv": c2w.tolist(), "K": k.tolist()})
+        (out_dir / "cameras.json").write_text(json.dumps({"frames": cams}), encoding="utf-8")
+    except Exception as exc:
+        logger.warning("Could not save SEVA frames: %s", exc)
+
+
 def _square_crop(im: Image.Image, size: int = SEVA_RES) -> Image.Image:
     """Center-crop to a square and resize to SEVA's generation resolution.
 
@@ -438,6 +454,7 @@ class SevaOrbitBackend(SplatBackend):
                 cancel_event=cancel_event,
             )
             _mark(f"seva_generate({len(target_c2ws)} views, {seva_steps} steps)")
+            _save_seva_frames(output_ply_path.parent / "seva_frames", frame_paths, c2ws, ks)
             vlm_meta = params.get("_vlm_meta")
             if isinstance(vlm_meta, dict):
                 vlm_meta["seva_input_views"] = n_inputs
@@ -539,6 +556,10 @@ class SevaOrbitBackend(SplatBackend):
                 camera_override["camera_up"] = [round(float(v), 4) for v in cam_up]
                 camera_override["initial_position"] = [round(float(v), 4) for v in cam_pos]
                 camera_override["initial_look_at"] = [0.0, 0.0, 0.0]
+                # Training keeps 0.6-2.0x orbit radius empty; stop zoom-out before the
+                # viewer passes through the background shell.
+                orbit_r = float(np.median(np.linalg.norm(c2ws[:, :3, 3], axis=-1)))
+                camera_override["max_distance"] = round(1.7 * orbit_r, 4)
 
             vlm_meta = params.get("_vlm_meta")
             if isinstance(vlm_meta, dict):

@@ -24,7 +24,28 @@ const PRESETS: Record<Exclude<QualityPreset, "custom">, {
   high: { rings: 3, frames: 21, steps: 50, iters: 4500 },
 };
 
+export type VideoDensity = "light" | "standard" | "dense";
+export interface VideoOptions {
+  fps: number;
+  startS: number;
+  durationS: number;
+  density: VideoDensity;
+  focal35mm: number;
+}
+
+const VIDEO_EXT = /\.(mp4|mov|m4v|webm|mkv)$/i;
+const isVideoFile = (f: File) => f.type.startsWith("video/") || VIDEO_EXT.test(f.name);
+const MAX_VIDEO_S = 10;
+// Measured on an RTX 4070 SUPER: splats per frame and seconds per frame by density
+const DENSITY_INFO: Record<VideoDensity, { splats: number; secPerFrame: number; label: string }> = {
+  light: { splats: 74_000, secPerFrame: 0.9, label: "Light" },
+  standard: { splats: 130_000, secPerFrame: 1.05, label: "Standard" },
+  dense: { splats: 290_000, secPerFrame: 1.35, label: "Dense" },
+};
+
 export interface GenerateOptions {
+  isVideo: boolean;
+  video: VideoOptions;
   file: File | null;
   extraImages: File[];
   keepExtraViews: boolean;
@@ -91,12 +112,19 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
   const [vlmCritique, setVlmCritique] = useState(true);
   const [dragOver, setDragOver] = useState(false);
   const [keepExtraViews, setKeepExtraViews] = useState(true);
+  const [videoFps, setVideoFps] = useState(24);
+  const [videoStart, setVideoStart] = useState(0);
+  const [videoDuration, setVideoDuration] = useState(MAX_VIDEO_S);
+  const [videoDensity, setVideoDensity] = useState<VideoDensity>("standard");
+  const [videoFocal, setVideoFocal] = useState(28);
+  const [clipLength, setClipLength] = useState<number | null>(null);
 
   const retryExtraCount =
     retrySource && Array.isArray(retrySource.params?.extra_views)
       ? (retrySource.params.extra_views as unknown[]).length
       : 0;
   const isRetry = Boolean(retrySource && !file);
+  const videoMode = file ? isVideoFile(file) : Boolean(isRetry && retrySource?.kind === "video");
 
   const applyPreset = (q: QualityPreset) => {
     setQuality(q);
@@ -144,6 +172,16 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
     setIterations(iters);
     setQuality(matchPreset(rings, frames, steps, iters));
     setGpuIndex(num(p.gpu_requested, -1));
+    if (retrySource.kind === "video") {
+      setVideoFps(num(p.fps, 24));
+      setVideoStart(num(p.start_s, 0));
+      setVideoDuration(num(p.duration_s, MAX_VIDEO_S));
+      setVideoFocal(num(p.focal_35mm, 28));
+      if (p.density === "light" || p.density === "standard" || p.density === "dense") {
+        setVideoDensity(p.density);
+      }
+      setClipLength(null);
+    }
     if (typeof p.use_vlm === "boolean") setUseVlm(p.use_vlm);
     if (typeof p.vlm_model === "string" && p.vlm_model) setVlmModel(p.vlm_model);
     if (typeof p.float_overlays === "boolean") setFloatOverlays(p.float_overlays);
@@ -178,6 +216,11 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
     if (!picked) return;
     if (retrySource) onClearRetry(); // a new photo means a fresh scene, not a retry
     setFile(picked);
+    if (isVideoFile(picked)) {
+      setVideoStart(0);
+      setVideoDuration(MAX_VIDEO_S);
+      setClipLength(null);
+    }
     const stem = picked.name.replace(/\.[^.]+$/, "");
     setSceneName(stem);
   };
@@ -186,20 +229,34 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
     e.preventDefault();
     setDragOver(false);
     const dropped = e.dataTransfer.files?.[0];
-    if (dropped && dropped.type.startsWith("image/")) {
+    if (dropped && (dropped.type.startsWith("image/") || isVideoFile(dropped))) {
       handleFilePick(dropped);
     }
   };
 
-  const activeBackendObj = backends.find((b) => b.id === selectedBackend);
+  const activeBackendObj = backends.find((b) =>
+    videoMode ? b.input_type === "video" : b.id === selectedBackend
+  );
   const canGenerate = Boolean(
     (file || isRetry) && activeBackendObj?.available && !isSubmitting
   );
+  const videoFrames = Math.max(1, Math.round(videoFps * videoDuration));
+  const videoInfo = DENSITY_INFO[videoDensity];
+  const videoMB = (videoFrames * videoInfo.splats * 16) / 1e6;
+  const videoMinutes = (videoFrames * videoInfo.secPerFrame + 15) / 60;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canGenerate) return;
     const opts: GenerateOptions = {
+      isVideo: videoMode,
+      video: {
+        fps: videoFps,
+        startS: videoStart,
+        durationS: videoDuration,
+        density: videoDensity,
+        focal35mm: videoFocal,
+      },
       file,
       extraImages: extraImages.slice(0, maxNewExtras),
       keepExtraViews,
@@ -255,14 +312,31 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
         <input
           ref={fileInputRef}
           type="file"
-          accept="image/png,image/jpeg,image/webp"
+          accept="image/png,image/jpeg,image/webp,video/mp4,video/quicktime,video/webm,video/x-matroska,.mkv,.m4v"
           hidden
           onChange={(e) => handleFilePick(e.target.files?.[0])}
         />
 
         {shownPreview ? (
           <div className="dropzone-preview">
-            <img src={shownPreview} alt="Selected preview" />
+            {file && isVideoFile(file) ? (
+              <video
+                src={shownPreview}
+                muted
+                loop
+                autoPlay
+                playsInline
+                onLoadedMetadata={(e) => {
+                  const d = e.currentTarget.duration;
+                  if (Number.isFinite(d) && d > 0) {
+                    setClipLength(d);
+                    setVideoDuration(Math.min(MAX_VIDEO_S, Math.max(0.5, d)));
+                  }
+                }}
+              />
+            ) : (
+              <img src={shownPreview} alt="Selected preview" />
+            )}
             <div className="dropzone-preview-overlay">
               {isRetry ? "Drop a new image to start a fresh scene" : "Click or drop to replace"}
             </div>
@@ -271,7 +345,7 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
           <div className="dropzone-empty">
             <Upload size={24} className="accent-icon" />
             <span className="dropzone-title">Drop an image or click to browse</span>
-            <span className="dropzone-sub">PNG, JPG, or WEBP</span>
+            <span className="dropzone-sub">Photo (PNG, JPG, WEBP) or video clip (MP4, MOV, WEBM)</span>
           </div>
         )}
       </div>
@@ -287,6 +361,7 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
         />
       </div>
 
+      {!videoMode && (
       <details className="context-accordion">
         <summary>
           Extra Views &amp; Context{" "}
@@ -360,13 +435,95 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
           />
         </div>
       </details>
+      )}
 
+      {videoMode ? (
+        <div className="extra-options" style={{ marginTop: 14 }}>
+          <div className="section-label">2. 3D Video</div>
+          <p className="field-hint">
+            Every frame becomes a 3D splat (Apple SHARP). Look around within ~30° of the
+            original camera; the back of the subject is not reconstructed.
+          </p>
+          <div className="field-row">
+            <div className="field-group" style={{ flex: 1 }}>
+              <label htmlFor="video-fps">Frame Rate</label>
+              <select id="video-fps" value={videoFps} onChange={(e) => setVideoFps(Number(e.target.value))}>
+                <option value={12}>12 fps</option>
+                <option value={24}>24 fps</option>
+                <option value={30}>30 fps</option>
+              </select>
+            </div>
+            <div className="field-group" style={{ flex: 1 }}>
+              <label htmlFor="video-density">Density</label>
+              <select
+                id="video-density"
+                value={videoDensity}
+                onChange={(e) => setVideoDensity(e.target.value as VideoDensity)}
+              >
+                {(Object.keys(DENSITY_INFO) as VideoDensity[]).map((k) => (
+                  <option key={k} value={k}>
+                    {DENSITY_INFO[k].label} · {Math.round(DENSITY_INFO[k].splats / 1000)}k splats
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+          <div className="field-row">
+            <div className="field-group" style={{ flex: 1 }}>
+              <label htmlFor="video-start">Start (s)</label>
+              <input
+                id="video-start"
+                type="number"
+                min={0}
+                step={0.1}
+                value={videoStart}
+                onChange={(e) => setVideoStart(Math.max(0, Number(e.target.value) || 0))}
+              />
+            </div>
+            <div className="field-group" style={{ flex: 1 }}>
+              <label htmlFor="video-duration">Length (s, max {MAX_VIDEO_S})</label>
+              <input
+                id="video-duration"
+                type="number"
+                min={0.5}
+                max={MAX_VIDEO_S}
+                step={0.5}
+                value={videoDuration}
+                onChange={(e) =>
+                  setVideoDuration(Math.min(MAX_VIDEO_S, Math.max(0.5, Number(e.target.value) || 1)))
+                }
+              />
+            </div>
+            <div className="field-group" style={{ flex: 1 }}>
+              <label htmlFor="video-focal">Lens (35mm eq.)</label>
+              <input
+                id="video-focal"
+                type="number"
+                min={10}
+                max={200}
+                value={videoFocal}
+                onChange={(e) => setVideoFocal(Number(e.target.value) || 28)}
+              />
+            </div>
+          </div>
+          <div className="field-hint">
+            {videoFrames} frames · ~{videoMB.toFixed(0)} MB to stream · ~
+            {videoMinutes.toFixed(1)} min on a 4070 SUPER
+            {clipLength !== null && ` · clip is ${clipLength.toFixed(1)}s`}. Phone main
+            cameras are ~24–28mm.
+          </div>
+          {!activeBackendObj?.available && activeBackendObj?.reason && (
+            <div className="backend-reason">{activeBackendObj.reason}</div>
+          )}
+        </div>
+      ) : (
+        <>
       <div className="section-label" style={{ marginTop: 14 }}>
         2. 3DGS Model
       </div>
 
       <div className="backend-list">
-        {backends.map((b) => {
+        {backends.filter((b) => b.input_type !== "video").map((b) => {
           const isSelected = b.id === selectedBackend;
           return (
             <button
@@ -497,6 +654,9 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
         </div>
       )}
 
+        </>
+      )}
+
       {gpus.length > 1 && (
         <div className="field-group" style={{ marginTop: 10 }}>
           <label htmlFor="gpu-select">Target GPU</label>
@@ -515,6 +675,7 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
         </div>
       )}
 
+      {!videoMode && (
       <div className="vlm-card">
         <div className="vlm-card-top">
           <label className="vlm-toggle">
@@ -592,6 +753,8 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
         )}
       </div>
 
+      )}
+
       <button type="submit" className="primary-btn" disabled={!canGenerate}>
         {isSubmitting ? (
           <>
@@ -601,7 +764,13 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
         ) : (
           <>
             {isRetry ? <RotateCcw size={16} /> : <Sparkles size={16} />}
-            <span>{isRetry ? "Retry with These Settings" : "Generate 3D Splat"}</span>
+            <span>
+              {isRetry
+                ? "Retry with These Settings"
+                : videoMode
+                  ? "Generate 3D Video"
+                  : "Generate 3D Splat"}
+            </span>
           </>
         )}
       </button>

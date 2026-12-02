@@ -33,6 +33,7 @@ class Settings:
     )
     MAX_UPLOAD_MB: int = int(os.getenv("SPLATTER_MAX_UPLOAD_MB", "50"))
     MAX_PLY_MB: int = int(os.getenv("SPLATTER_MAX_PLY_MB", "1024"))
+    MAX_VIDEO_MB: int = int(os.getenv("SPLATTER_MAX_VIDEO_MB", "500"))
 
     # Authentication & admin bootstrap (configured in Unraid template / env)
     ADMIN_USER: str = os.getenv("SPLATTER_ADMIN_USER", "admin").strip() or "admin"

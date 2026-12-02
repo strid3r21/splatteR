@@ -32,6 +32,7 @@ def run_cancellable(
     cancel_event: threading.Event | None = None,
     poll_seconds: float = 1.0,
     markers: dict[str, float | None] | None = None,
+    on_poll: Any = None,
     **popen_kwargs: Any,
 ) -> subprocess.CompletedProcess[str]:
     """subprocess.run(..., capture_output=True, text=True) that a cancel event can kill.
@@ -61,6 +62,8 @@ def run_cancellable(
                     proc.wait(timeout=poll_seconds)
                     break
                 except subprocess.TimeoutExpired:
+                    if callable(on_poll):
+                        on_poll()  # may raise JobCancelled (via the progress callback)
                     if markers and any(v is None for v in markers.values()):
                         _scan_markers(markers, (out_f, err_f), _time.monotonic() - t0)
                     if cancel_event is not None and cancel_event.is_set():
@@ -113,6 +116,7 @@ class SplatBackend(ABC):
     description: str
     recommended_vram_gb: int
     scene_type: str = "scene"
+    input_type: str = "image"  # "image" or "video"
     default_camera: CameraPreset = CameraPreset()
 
     @abstractmethod
@@ -138,5 +142,6 @@ class SplatBackend(ABC):
             reason=reason,
             recommended_vram_gb=self.recommended_vram_gb,
             scene_type=self.scene_type,  # type: ignore[arg-type]
+            input_type=self.input_type,  # type: ignore[arg-type]
             default_camera=self.default_camera,
         )

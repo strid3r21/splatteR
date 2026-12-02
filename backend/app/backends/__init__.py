@@ -7,12 +7,14 @@ from .base import SplatBackend
 from .demo_backend import DemoBackend
 from .seva_orbit_backend import SevaOrbitBackend
 from .sharp_backend import SharpBackend
+from .sharp_video_backend import SharpVideoBackend
 
 
 def build_registry() -> dict[str, SplatBackend]:
     registry: dict[str, SplatBackend] = {
         "sharp": SharpBackend(),
         "seva_orbit": SevaOrbitBackend(),
+        "sharp_video": SharpVideoBackend(),
     }
     if settings.ENABLE_DEMO_BACKEND:
         registry["demo"] = DemoBackend()

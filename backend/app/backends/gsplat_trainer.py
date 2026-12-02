@@ -244,6 +244,16 @@ def train_gsplat_from_orbit(
     scene_scale = max(orbit_radius, 0.5)
     eff_radius = max(0.35, orbit_radius * 0.65)
     min_cam_clearance = orbit_radius * 0.28
+    # Orbit captures have content in two places only: the subject inside the camera ring
+    # and the background well beyond it. Splats in the band around the cameras exist only
+    # to explain one generated view's hallucinated background ("floaters") and wreck
+    # every other viewpoint, so the band is kept empty.
+    band_lo, band_hi = 0.6 * orbit_radius, 2.0 * orbit_radius
+
+    def _in_keepout(means: torch.Tensor) -> torch.Tensor:
+        d = torch.linalg.norm(means, dim=-1)
+        near_cam = torch.cdist(means, cam_positions).min(dim=-1).values < min_cam_clearance
+        return ((d > band_lo) & (d < band_hi)) | near_cam
 
     # Tight scale bounds make spiky needles and giant blobs mathematically impossible
     min_log_scale = math.log(max(eff_radius * 0.0015, 1e-4))
@@ -263,7 +273,7 @@ def train_gsplat_from_orbit(
         fill_core = rng.normal(0.0, eff_radius * 0.35, size=(n_fill // 2, 3)).astype(np.float32)
         u = rng.uniform(-1.0, 1.0, size=n_fill - n_fill // 2)
         theta = rng.uniform(0.0, 2.0 * math.pi, size=n_fill - n_fill // 2)
-        r_shell = rng.uniform(orbit_radius * 1.15, orbit_radius * 2.4, size=len(u))
+        r_shell = rng.uniform(orbit_radius * 2.1, orbit_radius * 4.0, size=len(u))
         sin_phi = np.sqrt(np.maximum(1.0 - u * u, 0.0))
         fill_shell = np.stack(
             [
@@ -289,7 +299,7 @@ def train_gsplat_from_orbit(
         core_pts = np.clip(core_pts, -eff_radius, eff_radius)
         u = rng.uniform(-1.0, 1.0, size=n_shell)
         theta = rng.uniform(0.0, 2.0 * math.pi, size=n_shell)
-        r_shell = rng.uniform(orbit_radius * 1.15, orbit_radius * 2.4, size=n_shell)
+        r_shell = rng.uniform(orbit_radius * 2.1, orbit_radius * 4.0, size=n_shell)
         sin_phi = np.sqrt(np.maximum(1.0 - u * u, 0.0))
         shell_pts = np.stack(
             [
@@ -431,9 +441,8 @@ def train_gsplat_from_orbit(
         with torch.no_grad():
             params["scales"].clamp_(min_log_scale, max_log_scale)
             # Periodically suppress near-camera floaters right in front of any lens
-            if step % 75 == 0:
-                dists_to_cams = torch.cdist(params["means"], cam_positions).min(dim=-1).values
-                too_close = dists_to_cams < min_cam_clearance
+            if step % 50 == 0:
+                too_close = _in_keepout(params["means"])
                 if too_close.any():
                     params["opacities"][too_close] = -6.0
 
@@ -477,7 +486,7 @@ def train_gsplat_from_orbit(
         # depends on, producing black outlines, blown-out colour and see-through holes
         # that the pre-cleanup PSNR never showed.)
         dists_to_cams = torch.cdist(params["means"], cam_positions).min(dim=-1).values
-        keep = (opacities_sig > 0.005) & (dists_to_cams >= min_cam_clearance)
+        keep = (opacities_sig > 0.005) & ~_in_keepout(params["means"])
 
         def _render(mask: torch.Tensor, v: int) -> torch.Tensor:
             out, _, _ = rasterization(

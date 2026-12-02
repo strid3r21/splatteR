@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import shutil
@@ -22,6 +23,7 @@ from pydantic import BaseModel
 from .auth import COOKIE_NAME, SESSION_TTL_SECONDS, PublicUser, UserRecord, UserStore
 from .backends import BACKENDS
 from .backends.base import JobCancelled
+from .backends.sharp_video_backend import MAX_DURATION_S, VIDEO_DIR_NAME
 from .config import settings
 from .models import GpuInfo, SceneRecord, SystemInfo, VlmStatus
 from .storage import SceneStorage
@@ -37,6 +39,8 @@ logging.basicConfig(
 )
 logger = logging.getLogger("splatter")
 SCENE_ID_RE = re.compile(r"[0-9a-f]{12}")
+VIDEO_FILE_RE = re.compile(r"manifest\.json|f\d{4}\.sv16")
+VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".webm", ".mkv"}
 MAX_EXTRA_VIEWS = 7  # main + 7 extras = 8 inputs, SEVA's sparse-view regime (P <= 8)
 
 if not settings.ADMIN_PASSWORD_EXPLICIT:
@@ -263,6 +267,7 @@ def _run_generation_job_inner(
                 initial_look_at=camera_override.get(
                     "initial_look_at", record.camera.initial_look_at
                 ),
+                max_distance=camera_override.get("max_distance"),
             )
 
         # Append floating 3D foreground Gaussian splats for extracted overlays (e.g. timestamps)
@@ -281,8 +286,15 @@ def _run_generation_job_inner(
         record.stage = "Completed"
         record.completed_at = datetime.now(timezone.utc)
         record.duration_seconds = elapsed
-        record.ply_url = f"/api/scenes/{scene_id}/splat.ply"
-        record.ply_size_bytes = output_ply.stat().st_size if output_ply.exists() else None
+        video_dir = storage.scene_dir(scene_id) / VIDEO_DIR_NAME
+        if (video_dir / "manifest.json").exists():
+            record.video_url = f"/api/scenes/{scene_id}/{VIDEO_DIR_NAME}/manifest.json"
+            record.video_size_bytes = sum(p.stat().st_size for p in video_dir.iterdir())
+        elif output_ply.exists():
+            record.ply_url = f"/api/scenes/{scene_id}/splat.ply"
+            record.ply_size_bytes = output_ply.stat().st_size
+        else:
+            raise RuntimeError("Generation finished without producing any output.")
         if vlm_meta:
             record.vlm_analysis = vlm_meta
         if storage.get_orbit_path(scene_id) is not None:
@@ -549,12 +561,15 @@ def _queue_scene(
     name: str,
     owner: str,
     params: dict[str, Any],
+    kind: str = "image",
 ) -> SceneRecord:
     record = SceneRecord(
         id=scene_id,
         name=name,
         owner=owner,
         backend=backend_id,
+        kind=kind,  # type: ignore[arg-type]
+        source_video_url=f"/api/scenes/{scene_id}/source" if kind == "video" else None,
         status="queued",
         created_at=datetime.now(timezone.utc),
         image_url=f"/api/scenes/{scene_id}/image",
@@ -687,6 +702,91 @@ async def generate_scene(
     )
 
 
+def _video_params(
+    fps: int, start_s: float, duration_s: float, density: str, focal_35mm: float, gpu_index: int
+) -> dict[str, Any]:
+    return {
+        "fps": max(1, min(30, int(fps))),
+        "start_s": max(0.0, float(start_s)),
+        "duration_s": max(0.5, min(MAX_DURATION_S, float(duration_s))),
+        "density": density if density in ("light", "standard", "dense") else "standard",
+        "focal_35mm": max(10.0, min(200.0, float(focal_35mm))),
+        "gpu_requested": gpu_index,
+        "gpu_index": _resolve_gpu(gpu_index),
+    }
+
+
+def _extract_thumbnail(video_path: Path, start_s: float, out_path: Path) -> None:
+    proc = subprocess.run(
+        [
+            "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+            "-ss", f"{start_s:.3f}", "-i", str(video_path), "-frames:v", "1",
+            "-vf", "scale='min(960,iw)':-2", "-q:v", "3", str(out_path),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    if proc.returncode != 0 or not out_path.exists():
+        raise HTTPException(
+            status_code=400,
+            detail="Could not read that video (or the start time is past its end).",
+        )
+
+
+def _queue_video_scene(
+    scene_id: str, video_path: Path, name: str, owner: str, params: dict[str, Any]
+) -> SceneRecord:
+    _extract_thumbnail(video_path, params["start_s"], video_path.parent / "input.jpg")
+    # kind must be set before the job is queued: the worker loads the record once and
+    # its later saves would otherwise drop it.
+    return _queue_scene(scene_id, video_path, "sharp_video", name, owner, params, kind="video")
+
+
+@app.post("/api/scenes/generate-video", response_model=SceneRecord)
+async def generate_video_scene(
+    file: UploadFile = File(...),
+    name: str = Form(default=""),
+    fps: int = Form(default=24),
+    start_s: float = Form(default=0.0),
+    duration_s: float = Form(default=MAX_DURATION_S),
+    density: str = Form(default="standard"),
+    focal_35mm: float = Form(default=28.0),
+    gpu_index: int = Form(default=-1),
+    user: UserRecord = Depends(get_current_user),
+) -> SceneRecord:
+    _resolve_backend("sharp_video")
+    original_name = file.filename or "clip.mp4"
+    ext = Path(original_name).suffix.lower()
+    if ext not in VIDEO_EXTS:
+        raise HTTPException(status_code=400, detail="Unsupported video. Use MP4, MOV, WEBM or MKV.")
+    max_bytes = settings.MAX_VIDEO_MB * 1024 * 1024
+    scene_id = uuid.uuid4().hex[:12]
+    video_path = storage.scene_dir(scene_id) / f"source{ext}"
+    try:
+        # Stream to disk in chunks rather than holding up to MAX_VIDEO_MB in memory
+        written = 0
+        with video_path.open("wb") as fh:
+            while chunk := await file.read(1024 * 1024):
+                written += len(chunk)
+                if written > max_bytes:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"Video exceeds maximum size of {settings.MAX_VIDEO_MB} MB.",
+                    )
+                fh.write(chunk)
+        params = _video_params(fps, start_s, duration_s, density, focal_35mm, gpu_index)
+        # ffmpeg thumbnail runs off the event loop
+        return await asyncio.to_thread(
+            _queue_video_scene,
+            scene_id, video_path, name.strip() or Path(original_name).stem, user.username, params,
+        )
+    except HTTPException:
+        storage.delete(scene_id)
+        raise
+
+
 @app.post("/api/scenes/{scene_id}/retry", response_model=SceneRecord)
 async def retry_scene(
     scene_id: str,
@@ -705,11 +805,34 @@ async def retry_scene(
     vlm_model: str = Form(default=""),
     float_overlays: bool = Form(default=True),
     vlm_critique: bool = Form(default=True),
+    fps: int = Form(default=24),
+    start_s: float = Form(default=0.0),
+    duration_s: float = Form(default=MAX_DURATION_S),
+    density: str = Form(default="standard"),
+    focal_35mm: float = Form(default=28.0),
     user: UserRecord = Depends(get_current_user),
 ) -> SceneRecord:
     """Re-run a scene's input photo (and optionally its extra photos) as a NEW scene
     with new settings, leaving the original untouched for comparison."""
     source = _get_owned_scene(scene_id, user)
+    if source.kind == "video":
+        src_video = _source_video_path(scene_id)
+        if src_video is None:
+            raise HTTPException(status_code=400, detail="Original video is missing.")
+        _resolve_backend("sharp_video")
+        new_id = uuid.uuid4().hex[:12]
+        video_path = storage.scene_dir(new_id) / src_video.name
+        shutil.copy2(src_video, video_path)
+        params = _video_params(fps, start_s, duration_s, density, focal_35mm, gpu_index)
+        params["retry_of"] = scene_id
+        try:
+            return await asyncio.to_thread(
+                _queue_video_scene, new_id, video_path, name.strip() or source.name,
+                user.username, params,
+            )
+        except HTTPException:
+            storage.delete(new_id)
+            raise
     src_image = storage.get_image_path(scene_id)
     if src_image is None:
         raise HTTPException(status_code=400, detail="Original input image is missing.")
@@ -836,6 +959,40 @@ def get_scene_orbit(
     if path is None:
         raise HTTPException(status_code=404, detail="Orbit preview video not found")
     return FileResponse(path, media_type="video/mp4")
+
+
+def _source_video_path(scene_id: str) -> Path | None:
+    for ext in VIDEO_EXTS:
+        p = storage.scene_dir(scene_id) / f"source{ext}"
+        if p.exists():
+            return p
+    return None
+
+
+@app.get("/api/scenes/{scene_id}/source")
+def get_scene_source_video(
+    scene_id: str, user: UserRecord = Depends(get_current_user)
+) -> FileResponse:
+    _get_owned_scene(scene_id, user)
+    path = _source_video_path(scene_id)
+    if path is None:
+        raise HTTPException(status_code=404, detail="Source video not found")
+    return FileResponse(path)
+
+
+@app.get("/api/scenes/{scene_id}/video4d/{name}")
+def get_scene_video_file(
+    scene_id: str, name: str, user: UserRecord = Depends(get_current_user)
+) -> FileResponse:
+    _get_owned_scene(scene_id, user)
+    if not VIDEO_FILE_RE.fullmatch(name):
+        raise HTTPException(status_code=404, detail="Not found")
+    path = storage.scene_dir(scene_id) / VIDEO_DIR_NAME / name
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="Not found")
+    media = "application/json" if name.endswith(".json") else "application/octet-stream"
+    # Frames are immutable once written: let the browser cache them for re-plays
+    return FileResponse(path, media_type=media, headers={"Cache-Control": "private, max-age=86400"})
 
 
 @app.get("/api/scenes/{scene_id}/splat.ply")
