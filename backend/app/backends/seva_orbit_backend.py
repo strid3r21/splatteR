@@ -25,6 +25,42 @@ from .gsplat_trainer import train_gsplat_from_orbit
 logger = logging.getLogger(__name__)
 
 SEVA_REPO_DIR = Path(os.getenv("SEVA_REPO_DIR", "/opt/stable-virtual-camera"))
+SEVA_RES = 576  # SEVA demo.py default H = W = 576 (center-crop "cover" transform)
+
+
+def _seva_frame_intrinsics(
+    frame: dict[str, Any],
+    src_wh: tuple[int, int],
+    actual_wh: tuple[int, int],
+) -> np.ndarray:
+    """Return pixel intrinsics for a SEVA transforms.json frame in the actual image grid.
+
+    SEVA's demo.py builds K in the pixel units of the *input* image, then center-crops
+    images to its generation size (H x W) and labels frames with that w/h — without
+    rescaling the saved K. Detect which grid K lives in (by its principal point) and
+    apply the same cover-resize + center-crop SEVA applied to the pixels.
+    """
+    actual_w, actual_h = float(actual_wh[0]), float(actual_wh[1])
+    meta_w = float(frame.get("w") or actual_w)
+    meta_h = float(frame.get("h") or actual_h)
+    fx = float(frame.get("fl_x", 0.0)) or 0.5 * meta_w / math.tan(math.radians(27.0))
+    fy = float(frame.get("fl_y", 0.0)) or fx
+    cx = float(frame.get("cx", meta_w * 0.5))
+    cy = float(frame.get("cy", meta_h * 0.5))
+
+    ref_w, ref_h = meta_w, meta_h
+    src_w, src_h = float(src_wh[0]), float(src_wh[1])
+    centered_in_meta = abs(cx - meta_w * 0.5) <= 1.5 and abs(cy - meta_h * 0.5) <= 1.5
+    centered_in_src = abs(cx - src_w * 0.5) <= 1.5 and abs(cy - src_h * 0.5) <= 1.5
+    if not centered_in_meta and centered_in_src:
+        ref_w, ref_h = src_w, src_h
+
+    s = max(actual_w / ref_w, actual_h / ref_h)
+    fx *= s
+    fy *= s
+    cx = cx * s - (ref_w * s - actual_w) * 0.5
+    cy = cy * s - (ref_h * s - actual_h) * 0.5
+    return np.array([[fx, 0.0, cx], [0.0, fy, cy], [0.0, 0.0, 1.0]], dtype=np.float32)
 
 
 def _build_orbit_cameras(
@@ -125,13 +161,19 @@ class SevaOrbitBackend(SplatBackend):
         data_dir.mkdir(parents=True, exist_ok=True)
         out_dir.mkdir(parents=True, exist_ok=True)
 
-        # Prepare centered square/576px input image for SEVA
+        # SEVA always center-crops its input to a 576x576 square, but writes intrinsics
+        # into transforms.json in the *staged* image's pixel units. Staging the exact
+        # square crop ourselves keeps K, the saved w/h and the rendered frames consistent
+        # (a non-square input previously produced a ~1.5x wrong focal + shifted cy,
+        # which made gsplat converge to garbage at ~9 dB PSNR).
         src = Image.open(image_path).convert("RGB")
-        src.thumbnail((576, 576), Image.Resampling.LANCZOS)
-        # Make dimensions divisible by 64 for latent diffusion
-        w = max(256, (src.width // 64) * 64)
-        h = max(256, (src.height // 64) * 64)
-        src = src.resize((w, h), Image.Resampling.LANCZOS)
+        side = min(src.size)
+        left = (src.width - side) // 2
+        top = (src.height - side) // 2
+        src = src.crop((left, top, left + side, top + side)).resize(
+            (SEVA_RES, SEVA_RES), Image.Resampling.LANCZOS
+        )
+        src_w, src_h = src.size
         staged_img = data_dir / "input.png"
         src.save(staged_img)
 
@@ -176,7 +218,11 @@ class SevaOrbitBackend(SplatBackend):
 
         # Locate rendered orbit video from SEVA's work_dirs output
         search_root = seva_out_dir if seva_out_dir.exists() else out_dir
-        mp4s = sorted(search_root.rglob("*.mp4"))
+        all_mp4s = sorted(search_root.rglob("*.mp4"))
+        # Prefer the generated orbit (samples-rgb.mp4) over the 1-frame input.mp4
+        mp4s = [p for p in all_mp4s if "samples-rgb" in p.name] or [
+            p for p in all_mp4s if p.stem != "input"
+        ] or all_mp4s
         if mp4s:
             shutil.copy2(mp4s[0], orbit_video_out)
 
@@ -211,19 +257,7 @@ class SevaOrbitBackend(SplatBackend):
 
                     with Image.open(img_file) as im_check:
                         actual_w, actual_h = im_check.size
-                    meta_w = float(f.get("w", actual_w)) or float(actual_w)
-                    meta_h = float(f.get("h", actual_h)) or float(actual_h)
-                    sx = actual_w / meta_w
-                    sy = actual_h / meta_h
-
-                    fl_x = float(f.get("fl_x", 500.0)) * sx
-                    fl_y = float(f.get("fl_y", fl_x / max(sx, 1e-6))) * sy
-                    cx = float(f.get("cx", meta_w * 0.5)) * sx
-                    cy = float(f.get("cy", meta_h * 0.5)) * sy
-                    k = np.array(
-                        [[fl_x, 0.0, cx], [0.0, fl_y, cy], [0.0, 0.0, 1.0]],
-                        dtype=np.float32,
-                    )
+                    k = _seva_frame_intrinsics(f, (src_w, src_h), (actual_w, actual_h))
                     frame_paths.append(img_file)
                     c2w_rows.append(c2w)
                     k_rows.append(k)

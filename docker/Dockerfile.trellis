@@ -16,6 +16,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PIP_NO_CACHE_DIR=1 \
     TORCH_CUDA_ARCH_LIST="8.6;8.9" \
     SPCONV_ALGO=native \
+    SPARSE_ATTN_BACKEND=xformers \
     SPLATTER_DATA_DIR=/data \
     SPLATTER_CACHE_DIR=/cache \
     SPLATTER_DEFAULT_BACKEND=sharp \
@@ -56,6 +57,10 @@ RUN git clone --recurse-submodules --depth 1 https://github.com/microsoft/TRELLI
     pip install git+https://github.com/EasternJournalist/utils3d.git@9a4eb15e4021b67b12c460c7057d642626897ec8 && \
     pip install --no-build-isolation git+https://github.com/autonomousvision/mip-splatting.git#subdirectory=submodules/diff-gaussian-rasterization
 
+# TRELLIS sparse attention (SLat decoders/flow) only supports xformers or flash_attn.
+# xformers 0.0.28.post1 is the build matching torch 2.4.1 + cu124.
+RUN pip install --index-url https://download.pytorch.org/whl/cu124 xformers==0.0.28.post1
+
 ENV PYTHONPATH="/opt/TRELLIS:${PYTHONPATH}"
 
 # Install Stable Virtual Camera (SEVA) for 360° outside-in orbit + gsplat 3DGS
@@ -78,7 +83,8 @@ COPY backend/ ./backend/
 COPY --from=frontend-builder /frontend/dist ./frontend_dist/
 
 # Build-time verification that TRELLIS Gaussian pipeline imports cleanly
-RUN python -c "from backend.app.backends.trellis_backend import install_trellis_optional_stubs; install_trellis_optional_stubs(); from trellis.pipelines import TrellisImageTo3DPipeline; print('TRELLIS gaussian pipeline import verified!')"
+# (also imports the sparse SLat model modules, which the pipeline import alone does not touch)
+RUN python -c "from backend.app.backends.trellis_backend import install_trellis_optional_stubs, configure_trellis_sparse_attention; assert configure_trellis_sparse_attention(), 'no sparse attention backend'; install_trellis_optional_stubs(); from trellis.pipelines import TrellisImageTo3DPipeline; import trellis.models.sparse_structure_vae, trellis.models.sparse_structure_flow, trellis.models.structured_latent_vae, trellis.models.structured_latent_flow; print('TRELLIS gaussian pipeline + sparse models import verified!')"
 
 RUN mkdir -p /data /cache
 

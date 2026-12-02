@@ -213,7 +213,13 @@ def train_gsplat_from_orbit(
         if img_w == 0:
             img_w, img_h = im.size
         elif im.size != (img_w, img_h):
-            im = im.resize((img_w, img_h), Image.Resampling.LANCZOS)
+            # Cover-resize + center-crop (same as SEVA) instead of stretching, so
+            # mismatched frames (e.g. user reference photos) keep the pinhole geometry.
+            s = max(img_w / im.width, img_h / im.height)
+            rw, rh = max(img_w, round(im.width * s)), max(img_h, round(im.height * s))
+            im = im.resize((rw, rh), Image.Resampling.LANCZOS)
+            left, top = (rw - img_w) // 2, (rh - img_h) // 2
+            im = im.crop((left, top, left + img_w, top + img_h))
         arr = np.asarray(im, dtype=np.float32) / 255.0
         gt_images.append(torch.from_numpy(arr).to(device))
 
@@ -476,6 +482,16 @@ def train_gsplat_from_orbit(
         quats_np = quats_norm[keep].detach().cpu().numpy()
 
     mean_psnr = float(np.mean(psnr_vals)) if psnr_vals else 0.0
+    if psnr_vals and mean_psnr < 16.0:
+        logger.warning(
+            "gsplat training PSNR is very low (%.2f dB) — the splat cannot reproduce its own "
+            "training views, which almost always means camera poses/intrinsics do not match "
+            "the frames (K[0]=%s, image=%dx%d).",
+            mean_psnr,
+            np.round(ks_list[0], 2).tolist(),
+            img_w,
+            img_h,
+        )
     _write_gaussians_ply(
         output_ply_path=output_ply_path,
         means=means_np,

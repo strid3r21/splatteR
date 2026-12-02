@@ -17,6 +17,27 @@ from .base import SplatBackend
 
 logger = logging.getLogger(__name__)
 
+_SPARSE_ATTN_MISSING = (
+    "TRELLIS sparse attention needs `xformers` or `flash_attn`, but neither is installed. "
+    "Rebuild the `splatter:trellis` image (it installs xformers)."
+)
+
+
+def configure_trellis_sparse_attention() -> str | None:
+    """Pick TRELLIS's sparse attention backend before `trellis.modules.sparse` is imported.
+
+    TRELLIS sparse attention only supports xformers / flash_attn (it ignores
+    ATTN_BACKEND=sdpa and silently defaults to flash_attn).
+    """
+    current = os.environ.get("SPARSE_ATTN_BACKEND")
+    if current in ("xformers", "flash_attn") and importlib.util.find_spec(current):
+        return current
+    for candidate in ("xformers", "flash_attn"):
+        if importlib.util.find_spec(candidate) is not None:
+            os.environ["SPARSE_ATTN_BACKEND"] = candidate
+            return candidate
+    return None
+
 
 def install_trellis_optional_stubs() -> None:
     """Install a meta_path finder that stubs unused mesh-only TRELLIS deps if absent.
@@ -96,6 +117,8 @@ class TrellisBackend(SplatBackend):
                 False,
                 "Requires the `trellis` Docker profile (3090s).",
             )
+        if configure_trellis_sparse_attention() is None:
+            return False, _SPARSE_ATTN_MISSING
         try:
             import torch
 
@@ -119,10 +142,27 @@ class TrellisBackend(SplatBackend):
         os.environ.setdefault("SPCONV_ALGO", "native")
         os.environ.setdefault("ATTN_BACKEND", "sdpa")
         os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+        sparse_attn = configure_trellis_sparse_attention()
+        if sparse_attn is None:
+            raise RuntimeError(_SPARSE_ATTN_MISSING)
 
         install_trellis_optional_stubs()
         from huggingface_hub import snapshot_download
         from trellis.pipelines import TrellisImageTo3DPipeline  # type: ignore
+
+        # TRELLIS's Pipeline.from_pretrained wraps each local sub-model load in a bare
+        # `except:` and then retries `ckpts/...` as a Hugging Face repo id, turning ANY
+        # real error (e.g. a missing attention backend) into a misleading 404. Import the
+        # model modules up front so genuine failures raise with their real message.
+        import importlib
+
+        for mod in (
+            "trellis.models.sparse_structure_vae",
+            "trellis.models.sparse_structure_flow",
+            "trellis.models.structured_latent_vae",
+            "trellis.models.structured_latent_flow",
+        ):
+            importlib.import_module(mod)
 
         logger.info("Loading TRELLIS pipeline on cuda:%d: %s", dev_idx, settings.TRELLIS_MODEL_ID)
         torch.cuda.set_device(dev_idx)
