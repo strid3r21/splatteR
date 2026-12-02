@@ -1235,3 +1235,14 @@ body,
   object-fit: cover;
   display: block;
 }
+
+/* GaussianSplats3D appends its own three.js VRButton in VR mode; we use our own button */
+#VRButton {
+  display: none !important;
+}
+
+.toolbar-btn:disabled,
+.icon-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}

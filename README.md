@@ -14,6 +14,14 @@ A Dockerized Web GUI for turning images into interactive **3D Gaussian Splats** 
 
 ---
 
+## Viewing in VR (Meta Quest)
+
+Open splatteR in the **Meta Quest Browser** and press **VR** in the viewer toolbar (scenes) or the glasses button in the 3D video player. You start at the original camera position, at real-world scale for SHARP scenes and videos. In the video player the controller trigger plays/pauses.
+
+WebXR only works on a **secure (HTTPS) origin**, so plain `http://<unraid-ip>:7077` won't offer VR. Easy options:
+- **Tailscale:** with the Tailscale plugin on Unraid, run `tailscale serve --bg --https=443 http://localhost:7077` and open `https://<server>.<tailnet>.ts.net` on the Quest (with Tailscale on the headset).
+- **Reverse proxy:** Nginx Proxy Manager / SWAG with a domain and a Let's Encrypt certificate in front of port 7077.
+
 ## Quick Start (Local GPU — SHARP + SEVA)
 
 ```bash

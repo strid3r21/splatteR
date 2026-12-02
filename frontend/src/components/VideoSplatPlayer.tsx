@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Loader2, Pause, Play, Repeat, RotateCcw } from "lucide-react";
+import { Glasses, Loader2, Pause, Play, Repeat, RotateCcw } from "lucide-react";
 import type { SceneRecord } from "../types";
 import { SplatRenderer } from "../video/splatRenderer";
+import { placementMatrix, requestVrSession, useVrSupport, vrPlacement, xrViewParams } from "../xr";
 
 interface Manifest {
   fps: number;
@@ -81,6 +82,10 @@ export const VideoSplatPlayer: React.FC<{ scene: SceneRecord }> = ({ scene }) =>
   const wantedFrameRef = useRef(0);
   const setFrameIdxRef = useRef(setFrameIdx);
   setFrameIdxRef.current = setFrameIdx;
+  const vr = useVrSupport();
+  const [inVr, setInVr] = useState(false);
+  const startXrRef = useRef<((session: any) => Promise<void>) | null>(null);
+  const togglePlayRef = useRef<() => void>(() => {});
 
   // Load manifest + all frames (kept in memory for smooth looping playback)
   useEffect(() => {
@@ -183,7 +188,8 @@ export const VideoSplatPlayer: React.FC<{ scene: SceneRecord }> = ({ scene }) =>
       return true;
     };
 
-    const tick = (now: number) => {
+    // Playback clock + sort scheduling, shared by the desktop and WebXR loops
+    const update = (now: number, sortView: Float32Array) => {
       const p = playRef.current;
       if (p.playing) {
         const elapsed = (now - p.t0) / 1000;
@@ -199,7 +205,7 @@ export const VideoSplatPlayer: React.FC<{ scene: SceneRecord }> = ({ scene }) =>
         }
         wantedFrameRef.current = f;
       }
-      const view = viewMatrix(orbitRef.current);
+      const view = sortView;
       if (!pending) {
         const wanted = wantedFrameRef.current;
         if (wanted !== gpuFrame) {
@@ -213,12 +219,57 @@ export const VideoSplatPlayer: React.FC<{ scene: SceneRecord }> = ({ scene }) =>
           requestSort(gpuFrame, view);
         }
       }
+    };
+
+    const tick = (now: number) => {
+      const view = viewMatrix(orbitRef.current);
+      update(now, view);
       renderer.render(view, fovY);
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
 
+    // WebXR: stand at the original camera position (1:1 metric scale from SHARP)
+    let xrSession: any = null;
+    const placement = placementMatrix(vrPlacement([0, 0, 0], [0, 0, 1], [0, -1, 0]));
+    startXrRef.current = async (session: any) => {
+      const gl = renderer.context;
+      await (gl as any).makeXRCompatible();
+      const XRLayer = (window as any).XRWebGLLayer;
+      const layer = new XRLayer(session, gl);
+      session.updateRenderState({ baseLayer: layer });
+      const space = await session.requestReferenceSpace("local");
+      xrSession = session;
+      cancelAnimationFrame(raf);
+      setInVr(true);
+      const onXrFrame = (now: number, frame: any) => {
+        if (xrSession !== session) return;
+        session.requestAnimationFrame(onXrFrame);
+        const pose = frame.getViewerPose(space);
+        if (!pose) return;
+        const views = pose.views.map((v: any) => xrViewParams(v, layer.getViewport(v), placement));
+        viewDirtyRef.current = true; // the head is always moving: keep re-sorting
+        update(now, views[0].view);
+        renderer.renderViews(layer.framebuffer, views);
+      };
+      session.requestAnimationFrame(onXrFrame);
+      session.addEventListener("select", () => togglePlayRef.current());
+      session.addEventListener("end", () => {
+        if (xrSession !== session) return;
+        xrSession = null;
+        setInVr(false);
+        viewDirtyRef.current = true;
+        raf = requestAnimationFrame(tick);
+      });
+    };
+
     return () => {
+      startXrRef.current = null;
+      if (xrSession) {
+        const s = xrSession;
+        xrSession = null;
+        void s.end().catch(() => {});
+      }
       cancelAnimationFrame(raf);
       sorter.terminate();
       renderer.dispose();
@@ -332,6 +383,20 @@ export const VideoSplatPlayer: React.FC<{ scene: SceneRecord }> = ({ scene }) =>
   useEffect(() => {
     playRef.current.loop = loop;
   }, [loop]);
+  togglePlayRef.current = togglePlay;
+
+  const enterVr = async () => {
+    try {
+      const session = await requestVrSession(); // inside the click: a user gesture
+      if (!startXrRef.current) {
+        await session.end();
+        return;
+      }
+      await startXrRef.current(session);
+    } catch (err: any) {
+      setError(`Could not start VR: ${err?.message || err}`);
+    }
+  };
 
   const total = manifest?.frame_count ?? 0;
   const fps = manifest?.fps ?? 24;
@@ -395,6 +460,21 @@ export const VideoSplatPlayer: React.FC<{ scene: SceneRecord }> = ({ scene }) =>
           </button>
           <button type="button" className="icon-btn" onClick={resetView} title="Reset view (double-click)">
             <RotateCcw size={15} />
+          </button>
+          <button
+            type="button"
+            className={`icon-btn ${inVr ? "active" : ""}`}
+            onClick={() => void enterVr()}
+            disabled={!vr.supported || inVr || !allLoaded}
+            title={
+              vr.supported
+                ? allLoaded
+                  ? "View in VR (trigger = play/pause)"
+                  : "VR is available once all frames have loaded"
+                : vr.reason || "VR unavailable"
+            }
+          >
+            <Glasses size={15} />
           </button>
         </div>
       )}

@@ -4,6 +4,7 @@ import {
   Box,
   Compass,
   Download,
+  Glasses,
   Image as ImageIcon,
   Keyboard,
   Loader2,
@@ -15,6 +16,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import type { SceneRecord } from "../types";
+import { requestVrSession, useVrSupport, vrPlacement, type Vec3 } from "../xr";
 
 interface SplatViewerProps {
   scene: SceneRecord | null;
@@ -59,6 +61,19 @@ export const SplatViewer: React.FC<SplatViewerProps> = ({ scene, onCancel, onRet
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [upAxisIdx, setUpAxisIdx] = useState<number>(0);
   const [resetNonce, setResetNonce] = useState<number>(0);
+  const vr = useVrSupport();
+  // Active WebXR session: the viewer is rebuilt in VR mode while this is set
+  const [vrSession, setVrSession] = useState<any>(null);
+
+  const enterVr = async () => {
+    try {
+      const session = await requestVrSession(); // must run inside the click (user gesture)
+      session.addEventListener("end", () => setVrSession(null));
+      setVrSession(session);
+    } catch (err: any) {
+      setViewerError(`Could not start VR: ${err?.message || err}`);
+    }
+  };
 
   // Prevent GaussianSplats3D's global window keydown listener from hijacking typing in form fields
   useEffect(() => {
@@ -132,17 +147,22 @@ export const SplatViewer: React.FC<SplatViewerProps> = ({ scene, onCancel, onRet
         typeof window !== "undefined" && Boolean(window.crossOriginIsolated);
 
       try {
+        const inVr = Boolean(vrSession);
+        // In VR the headset owns the camera (+Y up, -Z forward), so instead of moving the
+        // camera we place the scene: head at the scene camera, facing its look-at point.
+        const placement = vrPlacement(initPos as Vec3, initLookAt as Vec3, upVec as Vec3);
         const viewer = new GaussianSplats3D.Viewer({
           rootElement: container,
-          cameraUp: upVec,
-          initialCameraPosition: initPos,
-          initialCameraLookAt: initLookAt,
+          cameraUp: inVr ? [0, 1, 0] : upVec,
+          initialCameraPosition: inVr ? [0, 0, 0] : initPos,
+          initialCameraLookAt: inVr ? [0, 0, -1] : initLookAt,
           sharedMemoryForWorkers: sharedMem,
           gpuAcceleratedSort: false,
           integerBasedSort: true,
-          useBuiltInControls: true,
+          useBuiltInControls: !inVr,
           dynamicScene: false,
           selfDrivenMode: true,
+          ...(inVr ? { webXRMode: GaussianSplats3D.WebXRMode.VR } : {}),
         });
 
         if (cancelled) {
@@ -154,7 +174,8 @@ export const SplatViewer: React.FC<SplatViewerProps> = ({ scene, onCancel, onRet
         await viewer.addSplatScene(scene.ply_url!, {
           splatAlphaRemovalThreshold: 5,
           showLoadingUI: false,
-          progressiveLoad: true,
+          progressiveLoad: !inVr,
+          ...(inVr ? { position: placement.position, rotation: placement.quaternion } : {}),
           onProgress: (percent: number) => {
             if (!cancelled) setLoadProgress(Math.round(percent));
           },
@@ -165,6 +186,10 @@ export const SplatViewer: React.FC<SplatViewerProps> = ({ scene, onCancel, onRet
           return;
         }
 
+        if (inVr) {
+          viewer.renderer.xr.setReferenceSpaceType("local");
+          await viewer.renderer.xr.setSession(vrSession);
+        }
         viewer.start();
         if (viewer.controls) {
           if (scene.camera.max_distance) {
@@ -190,7 +215,14 @@ export const SplatViewer: React.FC<SplatViewerProps> = ({ scene, onCancel, onRet
       void disposeViewer();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scene?.id, scene?.status, scene?.ply_url, upAxisIdx, resetNonce]);
+  }, [scene?.id, scene?.status, scene?.ply_url, upAxisIdx, resetNonce, vrSession]);
+
+  // Leaving the scene (or unmounting) ends any VR session
+  useEffect(() => {
+    return () => {
+      if (vrSession) void vrSession.end().catch(() => {});
+    };
+  }, [vrSession, scene?.id]);
 
   // Toggle auto-rotate live without reloading splat
   useEffect(() => {
@@ -445,6 +477,18 @@ export const SplatViewer: React.FC<SplatViewerProps> = ({ scene, onCancel, onRet
             <Keyboard size={15} />
             <span>Keys</span>
           </button>
+
+          {scene.ply_url && (
+            <button
+              className={`toolbar-btn ${vrSession ? "active" : ""}`}
+              onClick={() => void enterVr()}
+              disabled={!vr.supported || Boolean(vrSession)}
+              title={vr.supported ? "View in VR headset" : vr.reason || "VR unavailable"}
+            >
+              <Glasses size={15} />
+              <span>VR</span>
+            </button>
+          )}
 
           <button
             className="toolbar-btn"

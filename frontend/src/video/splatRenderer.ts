@@ -94,6 +94,15 @@ void main() {
 }
 `;
 
+/** One eye / view to draw: matrices are for the shader's OpenCV camera convention. */
+export interface ViewParams {
+  viewport: [number, number, number, number]; // x, y, w, h in framebuffer pixels
+  view: Float32Array; // column-major world -> OpenCV camera (+x right, +y down, +z forward)
+  proj: Float32Array; // column-major OpenCV camera -> clip (+y up)
+  fx: number;
+  fy: number;
+}
+
 export interface FrameHeader {
   count: number;
   bmin: [number, number, number];
@@ -207,6 +216,11 @@ export class SplatRenderer {
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, indices.subarray(0, n));
   }
 
+  get context(): WebGL2RenderingContext {
+    return this.gl;
+  }
+
+  /** Desktop: draw one view filling the canvas. */
   render(view: Float32Array, fovY: number): void {
     const gl = this.gl;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -216,11 +230,6 @@ export class SplatRenderer {
       this.canvas.width = w;
       this.canvas.height = h;
     }
-    gl.viewport(0, 0, w, h);
-    gl.clearColor(0, 0, 0, 0);
-    gl.clear(gl.COLOR_BUFFER_BIT);
-    if (!this.header || this.drawCount === 0) return;
-
     const fy = (0.5 * h) / Math.tan(0.5 * fovY);
     const fx = fy;
     const near = 0.02;
@@ -232,12 +241,31 @@ export class SplatRenderer {
       0, 0, (far + near) / (far - near), 1,
       0, 0, (-2 * far * near) / (far - near), 0,
     ]);
+    this.renderViews(null, [{ viewport: [0, 0, w, h], view, proj, fx, fy }]);
+  }
 
+  /** Draw several views (e.g. both eyes of a WebXR frame) into one framebuffer. */
+  renderViews(framebuffer: WebGLFramebuffer | null, views: ViewParams[]): void {
+    const gl = this.gl;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+    // Front-to-back "under" blending needs destination alpha to start at 0
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    if (!this.header || this.drawCount === 0) return;
+    for (const v of views) {
+      gl.viewport(v.viewport[0], v.viewport[1], v.viewport[2], v.viewport[3]);
+      this.drawView(v);
+    }
+  }
+
+  private drawView(v: ViewParams): void {
+    const gl = this.gl;
+    if (!this.header) return;
     gl.useProgram(this.program);
-    gl.uniformMatrix4fv(this.uniforms.u_proj, false, proj);
-    gl.uniformMatrix4fv(this.uniforms.u_view, false, view);
-    gl.uniform2f(this.uniforms.u_focal, fx, fy);
-    gl.uniform2f(this.uniforms.u_viewport, w, h);
+    gl.uniformMatrix4fv(this.uniforms.u_proj, false, v.proj);
+    gl.uniformMatrix4fv(this.uniforms.u_view, false, v.view);
+    gl.uniform2f(this.uniforms.u_focal, v.fx, v.fy);
+    gl.uniform2f(this.uniforms.u_viewport, v.viewport[2], v.viewport[3]);
     gl.uniform3fv(this.uniforms.u_bmin, this.header.bmin);
     gl.uniform3fv(this.uniforms.u_bext, this.header.bext);
     gl.uniform1f(this.uniforms.u_lsmin, this.logScaleMin);
