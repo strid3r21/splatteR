@@ -12,6 +12,17 @@ import {
 import type { BackendInfo, GpuInfo, SceneRecord, VlmStatus } from "../types";
 
 const MAX_EXTRA_PHOTOS = 7;
+const SEVA_T = 21; // SEVA frames per batch
+
+type QualityPreset = "fast" | "balanced" | "high" | "custom";
+const PRESETS: Record<Exclude<QualityPreset, "custom">, {
+  rings: number; frames: number; steps: number; iters: number;
+}> = {
+  // 19 views + 1 photo = one SEVA batch (single pass): fastest multi-height orbit
+  fast: { rings: 2, frames: 10, steps: 25, iters: 2000 },
+  balanced: { rings: 2, frames: 16, steps: 30, iters: 3000 },
+  high: { rings: 3, frames: 21, steps: 50, iters: 4500 },
+};
 
 export interface GenerateOptions {
   file: File | null;
@@ -68,11 +79,12 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
   const [sceneName, setSceneName] = useState("");
   const [prompt, setPrompt] = useState("");
   const [seed, setSeed] = useState(23);
-  const [numFrames, setNumFrames] = useState(21);
-  const [orbitRings, setOrbitRings] = useState(2);
-  const [sevaSteps, setSevaSteps] = useState(30);
-  const [iterations, setIterations] = useState(3000);
-  const [gpuIndex, setGpuIndex] = useState(0);
+  const [quality, setQuality] = useState<QualityPreset>("balanced");
+  const [numFrames, setNumFrames] = useState(PRESETS.balanced.frames);
+  const [orbitRings, setOrbitRings] = useState(PRESETS.balanced.rings);
+  const [sevaSteps, setSevaSteps] = useState(PRESETS.balanced.steps);
+  const [iterations, setIterations] = useState(PRESETS.balanced.iters);
+  const [gpuIndex, setGpuIndex] = useState(-1);
   const [useVlm, setUseVlm] = useState(false);
   const [vlmModel, setVlmModel] = useState("");
   const [floatOverlays, setFloatOverlays] = useState(true);
@@ -85,8 +97,32 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
       ? (retrySource.params.extra_views as unknown[]).length
       : 0;
   const isRetry = Boolean(retrySource && !file);
+
+  const applyPreset = (q: QualityPreset) => {
+    setQuality(q);
+    if (q === "custom") return;
+    const p = PRESETS[q];
+    setOrbitRings(p.rings);
+    setNumFrames(p.frames);
+    setSevaSteps(p.steps);
+    setIterations(p.iters);
+  };
+  const setCustom = (setter: (v: number) => void, v: number) => {
+    setter(v);
+    setQuality("custom");
+  };
+  const matchPreset = (rings: number, frames: number, steps: number, iters: number) =>
+    (Object.entries(PRESETS).find(
+      ([, p]) => p.rings === rings && p.frames === frames && p.steps === steps && p.iters === iters
+    )?.[0] as QualityPreset | undefined) ?? "custom";
   const keptExtras = isRetry && keepExtraViews ? retryExtraCount : 0;
   const maxNewExtras = Math.max(0, MAX_EXTRA_PHOTOS - keptExtras);
+  // Mirrors the backend: eye-level ring skips the input photo's own viewpoint
+  const sevaViews = orbitRings * numFrames - 1;
+  const sevaInputs = 1 + keptExtras + Math.min(extraImages.length, maxNewExtras);
+  // Two-pass batch count fitted to SEVA's chunk scheduler (31→4, 41→5, 62→6)
+  const sevaBatches =
+    sevaViews + sevaInputs <= SEVA_T ? 1 : 1 + Math.ceil(sevaViews / 12.6);
 
   // Load a scene's settings into the form when "Retry" is clicked
   useEffect(() => {
@@ -98,11 +134,16 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
     setSceneName(retrySource.name);
     setPrompt(typeof p.prompt === "string" ? p.prompt : "");
     setSeed(num(p.seed, 23));
-    setNumFrames(num(p.num_frames, 21));
-    setOrbitRings(num(p.orbit_rings, 2));
-    setSevaSteps(num(p.seva_steps, 30));
-    setIterations(num(p.iterations, 3000));
-    setGpuIndex(num(p.gpu_index, 0));
+    const rings = num(p.orbit_rings, 2);
+    const frames = num(p.num_frames, 16);
+    const steps = num(p.seva_steps, 30);
+    const iters = num(p.iterations, 3000);
+    setOrbitRings(rings);
+    setNumFrames(frames);
+    setSevaSteps(steps);
+    setIterations(iters);
+    setQuality(matchPreset(rings, frames, steps, iters));
+    setGpuIndex(num(p.gpu_requested, -1));
     if (typeof p.use_vlm === "boolean") setUseVlm(p.use_vlm);
     if (typeof p.vlm_model === "string" && p.vlm_model) setVlmModel(p.vlm_model);
     if (typeof p.float_overlays === "boolean") setFloatOverlays(p.float_overlays);
@@ -370,43 +411,58 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
 
       {selectedBackend === "seva_orbit" && (
         <div className="extra-options">
+          <div className="field-group">
+            <label htmlFor="quality-select">Quality</label>
+            <select
+              id="quality-select"
+              value={quality}
+              onChange={(e) => applyPreset(e.target.value as QualityPreset)}
+            >
+              <option value="fast">Fast · 2 rings × 10 views, 1 SEVA pass</option>
+              <option value="balanced">Balanced · 2 rings × 16 views</option>
+              <option value="high">High · 3 rings × 21 views, 50 steps</option>
+              <option value="custom">Custom</option>
+            </select>
+          </div>
           <div className="field-row">
             <div className="field-group" style={{ flex: 1 }}>
-              <label htmlFor="rings-select">Orbit Rings (camera heights)</label>
+              <label htmlFor="rings-select">Orbit Rings</label>
               <select
                 id="rings-select"
                 value={orbitRings}
-                onChange={(e) => setOrbitRings(Number(e.target.value))}
+                onChange={(e) => setCustom(setOrbitRings, Number(e.target.value))}
               >
-                <option value={1}>1 ring · eye level (fastest)</option>
-                <option value={2}>2 rings · eye level + 28° above (recommended)</option>
-                <option value={3}>3 rings · adds 12° below (slowest)</option>
+                <option value={1}>1 · eye level</option>
+                <option value={2}>2 · + 28° above</option>
+                <option value={3}>3 · + 12° below</option>
               </select>
             </div>
             <div className="field-group" style={{ flex: 1 }}>
-              <label htmlFor="seva-steps-select">SEVA Steps</label>
+              <label htmlFor="frames-select">Views per Ring</label>
               <select
-                id="seva-steps-select"
-                value={sevaSteps}
-                onChange={(e) => setSevaSteps(Number(e.target.value))}
+                id="frames-select"
+                value={numFrames}
+                onChange={(e) => setCustom(setNumFrames, Number(e.target.value))}
               >
-                <option value={20}>20 (fastest)</option>
-                <option value={30}>30 (balanced)</option>
-                <option value={50}>50 (best)</option>
+                <option value={10}>10</option>
+                <option value={16}>16</option>
+                <option value={21}>21</option>
+                <option value={32}>32</option>
               </select>
             </div>
           </div>
           <div className="field-row">
             <div className="field-group" style={{ flex: 1 }}>
-              <label htmlFor="frames-select">Frames per Ring</label>
+              <label htmlFor="seva-steps-select">SEVA Steps</label>
               <select
-                id="frames-select"
-                value={numFrames}
-                onChange={(e) => setNumFrames(Number(e.target.value))}
+                id="seva-steps-select"
+                value={sevaSteps}
+                onChange={(e) => setCustom(setSevaSteps, Number(e.target.value))}
               >
-                <option value={16}>16 (fast)</option>
-                <option value={21}>21 (balanced)</option>
-                <option value={32}>32 (dense)</option>
+                <option value={20}>20</option>
+                <option value={25}>25</option>
+                <option value={30}>30</option>
+                <option value={50}>50 (SEVA default)</option>
               </select>
             </div>
             <div className="field-group" style={{ flex: 1 }}>
@@ -414,16 +470,20 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
               <select
                 id="iters-select"
                 value={iterations}
-                onChange={(e) => setIterations(Number(e.target.value))}
+                onChange={(e) => setCustom(setIterations, Number(e.target.value))}
               >
-                <option value={2000}>2000 (fast)</option>
-                <option value={3000}>3000 (balanced)</option>
-                <option value={4500}>4500 (high quality)</option>
+                <option value={2000}>2000</option>
+                <option value={3000}>3000</option>
+                <option value={4500}>4500</option>
               </select>
             </div>
           </div>
           <div className="field-hint">
-            ~{orbitRings * numFrames} generated views. SEVA time grows with the view count.
+            {sevaViews} generated views ·{" "}
+            {sevaBatches === 1
+              ? "1 SEVA batch (single pass, fastest)"
+              : `~${sevaBatches} SEVA batches (two passes)`}{" "}
+            × {sevaSteps} steps. SEVA time ≈ batches × steps.
           </div>
           <div className="field-group">
             <label htmlFor="seed-seva-input">Random Seed</label>
@@ -445,6 +505,7 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
             value={gpuIndex}
             onChange={(e) => setGpuIndex(Number(e.target.value))}
           >
+            <option value={-1}>Auto (least busy GPU)</option>
             {gpus.map((g) => (
               <option key={g.index} value={g.index}>
                 GPU {g.index}: {g.name} ({(g.total_vram_mb / 1024).toFixed(0)} GB)

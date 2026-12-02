@@ -32,6 +32,7 @@ class Settings:
         os.getenv("SPLATTER_ENABLE_DEMO", "true").lower() == "true"
     )
     MAX_UPLOAD_MB: int = int(os.getenv("SPLATTER_MAX_UPLOAD_MB", "50"))
+    MAX_PLY_MB: int = int(os.getenv("SPLATTER_MAX_PLY_MB", "1024"))
 
     # Authentication & admin bootstrap (configured in Unraid template / env)
     ADMIN_USER: str = os.getenv("SPLATTER_ADMIN_USER", "admin").strip() or "admin"

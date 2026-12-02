@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import shutil
 import subprocess
 import threading
@@ -14,7 +15,6 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile
-from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -36,26 +36,30 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
 )
 logger = logging.getLogger("splatter")
+SCENE_ID_RE = re.compile(r"[0-9a-f]{12}")
 MAX_EXTRA_VIEWS = 7  # main + 7 extras = 8 inputs, SEVA's sparse-view regime (P <= 8)
 
+if not settings.ADMIN_PASSWORD_EXPLICIT:
+    logging.getLogger("splatter").warning(
+        "SPLATTER_ADMIN_PASSWORD is not set: the admin account uses the built-in default "
+        "password. Set it in the container template."
+    )
 settings.ensure_dirs()
 storage = SceneStorage(settings.DATA_DIR)
 user_store = UserStore(settings.DATA_DIR)
 
-# Single-worker queue prevents concurrent GPU jobs from OOMing 12GB GPUs
-executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="splatter-worker")
+# One single-worker queue PER GPU: a GPU never runs two jobs at once (no OOM), but on a
+# multi-GPU box (e.g. dual 3090) scenes on different GPUs run in parallel.
+_gpu_executors: dict[int, ThreadPoolExecutor] = {}
+_gpu_load: dict[int, int] = {}  # queued + running jobs per GPU
+_queue_lock = threading.Lock()
 # scene_id -> cancel flag, checked at every progress update and by backend subprocess loops
 _cancel_events: dict[str, threading.Event] = {}
 
 app = FastAPI(title="splatteR API", version="1.0.0")
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+# No CORS middleware: the UI is served same-origin (and Vite dev proxies /api). The old
+# allow_origins=["*"] + allow_credentials=True reflected ANY site's origin with cookies.
 
 
 @app.middleware("http")
@@ -335,6 +339,8 @@ def require_admin(user: UserRecord = Depends(get_current_user)) -> UserRecord:
 
 
 def _get_owned_scene(scene_id: str, user: UserRecord) -> SceneRecord:
+    if not SCENE_ID_RE.fullmatch(scene_id):
+        raise HTTPException(status_code=404, detail="Scene not found")
     record = storage.get(scene_id)
     if record is None or record.owner != user.username:
         raise HTTPException(status_code=404, detail="Scene not found")
@@ -346,11 +352,39 @@ def health() -> dict[str, str]:
     return {"status": "ok", "app": settings.APP_NAME}
 
 
+_LOGIN_MAX_FAILURES = 5
+_LOGIN_WINDOW_S = 15 * 60
+_login_failures: dict[tuple[str, str], list[float]] = {}
+_login_lock = threading.Lock()
+
+
+def _login_lockout_remaining(key: tuple[str, str]) -> int:
+    """Seconds until another attempt is allowed (exponential backoff past 5 failures)."""
+    now = time.time()
+    with _login_lock:
+        recent = [t for t in _login_failures.get(key, []) if now - t < _LOGIN_WINDOW_S]
+        _login_failures[key] = recent
+        if len(recent) < _LOGIN_MAX_FAILURES:
+            return 0
+        delay = min(_LOGIN_WINDOW_S, 30 * 2 ** (len(recent) - _LOGIN_MAX_FAILURES))
+        return max(0, int(recent[-1] + delay - now))
+
+
 @app.post("/api/auth/login", response_model=PublicUser)
-def login(body: LoginRequest, response: Response) -> PublicUser:
+def login(body: LoginRequest, request: Request, response: Response) -> PublicUser:
+    key = (request.client.host if request.client else "?", body.username.strip().lower())
+    wait_s = _login_lockout_remaining(key)
+    if wait_s > 0:
+        raise HTTPException(
+            status_code=429, detail=f"Too many failed logins. Try again in {wait_s}s."
+        )
     user = user_store.authenticate(body.username, body.password)
     if user is None:
+        with _login_lock:
+            _login_failures.setdefault(key, []).append(time.time())
         raise HTTPException(status_code=401, detail="Invalid username or password")
+    with _login_lock:
+        _login_failures.pop(key, None)
     token = user_store.create_session_token(user.username)
     response.set_cookie(
         key=COOKIE_NAME,
@@ -501,7 +535,7 @@ async def _save_extra_uploads(
         ref_ext = Path(upload.filename).suffix.lower()
         if ref_ext not in IMAGE_EXTS:
             continue
-        ref_bytes = await upload.read()
+        ref_bytes = await upload.read(max_bytes + 1)
         if 0 < len(ref_bytes) <= max_bytes:
             ref_path = scene_dir / f"extra_{len(extra_views):02d}{ref_ext}"
             ref_path.write_bytes(ref_bytes)
@@ -529,8 +563,33 @@ def _queue_scene(
     )
     storage.save(record)
     _cancel_events[scene_id] = threading.Event()
-    executor.submit(_run_generation_job, scene_id, backend_id, image_path)
+    gpu = int(params.get("gpu_index", 0))
+    with _queue_lock:
+        executor = _gpu_executors.get(gpu)
+        if executor is None:
+            executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"splatter-gpu{gpu}")
+            _gpu_executors[gpu] = executor
+        _gpu_load[gpu] = _gpu_load.get(gpu, 0) + 1
+
+    def _job() -> None:
+        try:
+            _run_generation_job(scene_id, backend_id, image_path)
+        finally:
+            with _queue_lock:
+                _gpu_load[gpu] = max(0, _gpu_load.get(gpu, 1) - 1)
+
+    executor.submit(_job)
     return record
+
+
+def _resolve_gpu(requested: int) -> int:
+    """A valid GPU index; -1 (Auto) picks the GPU with the fewest queued/running jobs."""
+    _, gpus = detect_gpus()
+    count = max(1, len(gpus))
+    if 0 <= requested < count:
+        return requested
+    with _queue_lock:
+        return min(range(count), key=lambda i: (_gpu_load.get(i, 0), i))
 
 
 def _settings_params(
@@ -549,11 +608,12 @@ def _settings_params(
     return {
         "seed": seed,
         "prompt": prompt.strip(),
+        "gpu_requested": gpu_index,
         "num_frames": num_frames,
         "orbit_rings": orbit_rings,
         "seva_steps": seva_steps,
         "iterations": iterations,
-        "gpu_index": gpu_index,
+        "gpu_index": _resolve_gpu(gpu_index),
         "use_vlm": use_vlm,
         "vlm_model": vlm_model.strip(),
         "float_overlays": float_overlays,
@@ -572,11 +632,11 @@ async def generate_scene(
     name: str = Form(default=""),
     prompt: str = Form(default=""),
     seed: int = Form(default=23),
-    num_frames: int = Form(default=21),
+    num_frames: int = Form(default=16),
     orbit_rings: int = Form(default=2),
     seva_steps: int = Form(default=30),
     iterations: int = Form(default=3000),
-    gpu_index: int = Form(default=0),
+    gpu_index: int = Form(default=-1),
     use_vlm: bool = Form(default=False),
     vlm_model: str = Form(default=""),
     float_overlays: bool = Form(default=True),
@@ -593,8 +653,8 @@ async def generate_scene(
             detail="Unsupported image format. Please upload PNG, JPG, or WEBP.",
         )
 
-    content = await file.read()
     max_bytes = settings.MAX_UPLOAD_MB * 1024 * 1024
+    content = await file.read(max_bytes + 1)
     if len(content) > max_bytes:
         raise HTTPException(
             status_code=413,
@@ -636,11 +696,11 @@ async def retry_scene(
     name: str = Form(default=""),
     prompt: str = Form(default=""),
     seed: int = Form(default=23),
-    num_frames: int = Form(default=21),
+    num_frames: int = Form(default=16),
     orbit_rings: int = Form(default=2),
     seva_steps: int = Form(default=30),
     iterations: int = Form(default=3000),
-    gpu_index: int = Form(default=0),
+    gpu_index: int = Form(default=-1),
     use_vlm: bool = Form(default=False),
     vlm_model: str = Form(default=""),
     float_overlays: bool = Form(default=True),
@@ -714,7 +774,14 @@ async def import_ply(
     if Path(original_name).suffix.lower() != ".ply":
         raise HTTPException(status_code=400, detail="Please upload a .ply file.")
 
-    content = await file.read()
+    max_bytes = settings.MAX_PLY_MB * 1024 * 1024
+    content = await file.read(max_bytes + 1)
+    if len(content) > max_bytes:
+        raise HTTPException(
+            status_code=413, detail=f"PLY exceeds maximum size of {settings.MAX_PLY_MB} MB."
+        )
+    if not content.startswith(b"ply") or b"end_header" not in content[:65536]:
+        raise HTTPException(status_code=400, detail="Not a valid .ply file.")
     scene_id = uuid.uuid4().hex[:12]
     scene_dir = storage.scene_dir(scene_id)
     ply_path = scene_dir / "scene.ply"
@@ -809,7 +876,10 @@ if settings.FRONTEND_DIST_DIR.exists():
     def serve_spa(full_path: str) -> FileResponse:
         if full_path.startswith("api/"):
             raise HTTPException(status_code=404, detail="API route not found")
-        candidate = settings.FRONTEND_DIST_DIR / full_path
-        if full_path and candidate.is_file():
+        # Resolve and confine to the dist dir: an unchecked join let `../` (or %2e%2e)
+        # read any file, e.g. /data/.session_secret -> forged admin sessions.
+        dist_root = settings.FRONTEND_DIST_DIR.resolve()
+        candidate = (dist_root / full_path).resolve()
+        if full_path and candidate.is_relative_to(dist_root) and candidate.is_file():
             return FileResponse(candidate)
-        return FileResponse(settings.FRONTEND_DIST_DIR / "index.html")
+        return FileResponse(dist_root / "index.html")

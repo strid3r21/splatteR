@@ -438,7 +438,8 @@ def train_gsplat_from_orbit(
                     params["opacities"][too_close] = -6.0
 
         strategy.step_post_backward(params, optimizers, strategy_state, step, info)
-        last_loss = float(loss.item())
+        if (step + 1) % 100 == 0:  # avoid a GPU->CPU sync on every step
+            last_loss = float(loss.item())
 
         if step == int(iterations * 0.5):
             optimizers["means"].param_groups[0]["lr"] *= 0.35

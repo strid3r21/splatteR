@@ -31,6 +31,7 @@ def run_cancellable(
     cmd: list[str],
     cancel_event: threading.Event | None = None,
     poll_seconds: float = 1.0,
+    markers: dict[str, float | None] | None = None,
     **popen_kwargs: Any,
 ) -> subprocess.CompletedProcess[str]:
     """subprocess.run(..., capture_output=True, text=True) that a cancel event can kill.
@@ -38,7 +39,13 @@ def run_cancellable(
     The child runs in its own process group so the whole tree (e.g. SEVA's Python
     process and any workers) is terminated on cancel. Output goes to temp files to
     avoid pipe-buffer deadlocks on long, chatty runs.
+
+    `markers` maps substrings to None; each is set to the seconds since start at which
+    it first appeared in stdout/stderr (used to split SEVA model-load vs sampling time).
     """
+    import time as _time
+
+    t0 = _time.monotonic()
     with tempfile.TemporaryFile("w+") as out_f, tempfile.TemporaryFile("w+") as err_f:
         proc = subprocess.Popen(
             cmd,
@@ -54,6 +61,8 @@ def run_cancellable(
                     proc.wait(timeout=poll_seconds)
                     break
                 except subprocess.TimeoutExpired:
+                    if markers and any(v is None for v in markers.values()):
+                        _scan_markers(markers, (out_f, err_f), _time.monotonic() - t0)
                     if cancel_event is not None and cancel_event.is_set():
                         _kill_group(proc)
                         raise JobCancelled()
@@ -64,6 +73,21 @@ def run_cancellable(
         out_f.seek(0)
         err_f.seek(0)
         return subprocess.CompletedProcess(cmd, proc.returncode, out_f.read(), err_f.read())
+
+
+def _scan_markers(markers: dict[str, float | None], files: tuple[Any, ...], elapsed: float) -> None:
+    for f in files:
+        try:
+            f.flush()
+            pos = f.tell()
+            f.seek(0)
+            text = f.read()
+            f.seek(pos)
+        except Exception:
+            continue
+        for key, seen in markers.items():
+            if seen is None and key in text:
+                markers[key] = round(elapsed, 1)
 
 
 def _kill_group(proc: subprocess.Popen[str]) -> None:

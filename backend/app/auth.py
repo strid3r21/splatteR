@@ -60,9 +60,16 @@ class UserStore:
     def __init__(self, data_dir: Path | None = None) -> None:
         self._data_dir = data_dir or settings.DATA_DIR
         self._users_path = self._data_dir / "users.json"
-        self._secret_path = self._data_dir / ".session_secret"
+        # v2: the v1 secret was readable via a path-traversal bug in the SPA route, so it is
+        # discarded (invalidating any cookie forged with it) and a fresh one generated.
+        self._secret_path = self._data_dir / ".session_secret.v2"
+        legacy_secret = self._data_dir / ".session_secret"
         self._lock = threading.Lock()
         self._data_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            legacy_secret.unlink(missing_ok=True)
+        except Exception:
+            pass
         self._secret = self._load_or_create_secret()
         self._bootstrap_admin()
 
@@ -187,9 +194,16 @@ class UserStore:
             self._write_users(users)
             return True
 
+    def _password_tag(self, rec: UserRecord) -> str:
+        """Binds sessions to the current password: changing it logs out old sessions."""
+        return hmac.new(self._secret, rec.password_hash.encode("utf-8"), hashlib.sha256).hexdigest()[:16]
+
     def create_session_token(self, username: str) -> str:
+        uname = username.strip().lower()
+        rec = self.get_user(uname)
+        tag = self._password_tag(rec) if rec else ""
         exp = int(time.time()) + SESSION_TTL_SECONDS
-        payload = f"{username.strip().lower()}|{exp}".encode("utf-8")
+        payload = f"{uname}|{exp}|{tag}".encode("utf-8")
         sig = hmac.new(self._secret, payload, hashlib.sha256).digest()
         b_payload = base64.urlsafe_b64encode(payload).decode("ascii")
         b_sig = base64.urlsafe_b64encode(sig).decode("ascii")
@@ -205,9 +219,12 @@ class UserStore:
             expected = hmac.new(self._secret, payload, hashlib.sha256).digest()
             if not hmac.compare_digest(sig, expected):
                 return None
-            username, exp_s = payload.decode("utf-8").split("|", 1)
+            username, exp_s, tag = payload.decode("utf-8").split("|", 2)
             if int(exp_s) < int(time.time()):
                 return None
-            return self.get_user(username)
+            rec = self.get_user(username)
+            if rec is None or not hmac.compare_digest(tag, self._password_tag(rec)):
+                return None
+            return rec
         except Exception:
             return None

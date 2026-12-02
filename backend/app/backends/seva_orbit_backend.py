@@ -28,6 +28,7 @@ logger = logging.getLogger(__name__)
 
 SEVA_REPO_DIR = Path(os.getenv("SEVA_REPO_DIR", "/opt/stable-virtual-camera"))
 SEVA_RES = 576  # SEVA demo.py default H = W = 576 (center-crop "cover" transform)
+SEVA_T = 21  # SEVA's default context window (frames per forward pass)
 OPENCV_TO_OPENGL = np.diag([1.0, -1.0, -1.0, 1.0]).astype(np.float32)
 
 
@@ -229,6 +230,12 @@ class SevaOrbitBackend(SplatBackend):
 
         task_name = "img2trajvid"
         save_subdir = work_dir.name
+        # SEVA's context window is T=21 frames. When all inputs + targets fit in one window,
+        # a single pass generates every view jointly. The two-pass trajectory-prior mode
+        # would turn ALL targets into first-pass "anchors" and then regenerate the same
+        # views again in a second pass: 3x the work for no new views (verified by counting
+        # SEVA's own chunk schedule: 63 vs 21 frame-batches for a 20-view orbit).
+        single_pass = n_in + len(target_c2ws) <= SEVA_T
         seva_out_root = SEVA_REPO_DIR / "work_dirs" / "demo" / task_name / save_subdir
         # SEVA's recommended sparse-view settings (docs/CLI_USAGE.md): two-pass with
         # trajectory prior + interp-gt chunking. A higher first-pass cfg helps the
@@ -249,9 +256,9 @@ class SevaOrbitBackend(SplatBackend):
             "--guider",
             "1,2",
             "--use_traj_prior",
-            "True",
+            "False" if single_pass else "True",
             "--chunk_strategy",
-            "interp-gt",
+            "nearest-gt" if single_pass else "interp-gt",
             "--num_steps",
             str(num_steps),
             "--video_save_fps",
@@ -263,12 +270,25 @@ class SevaOrbitBackend(SplatBackend):
         ]
 
         logger.info(
-            "Running SEVA img2trajvid: %d input view(s) -> %d target views",
+            "Running SEVA img2trajvid: %d input view(s) -> %d target views (%s, %d steps)",
             n_in,
             len(target_c2ws),
+            "single pass" if single_pass else "two-pass trajectory prior",
+            num_steps,
         )
+        markers: dict[str, float | None] = {"forward(s)": None}
+        t_start = time.perf_counter()
         try:
-            proc = run_cancellable(cmd, cancel_event, cwd=str(SEVA_REPO_DIR), env=env)
+            proc = run_cancellable(
+                cmd, cancel_event, markers=markers, cwd=str(SEVA_REPO_DIR), env=env
+            )
+            total = time.perf_counter() - t_start
+            if markers["forward(s)"] is not None:
+                logger.info(
+                    "SEVA time split: model load + setup %.1fs, sampling + decode %.1fs",
+                    markers["forward(s)"],
+                    total - markers["forward(s)"],
+                )
         finally:
             # SEVA writes into its repo dir; never leave a cancelled/failed run behind
             if seva_out_root.exists() and not (work_dir / "seva_out").exists():
@@ -368,7 +388,7 @@ class SevaOrbitBackend(SplatBackend):
         progress_cb = params.get("_progress_cb")
         cancel_event = params.get("_cancel_event")
         seed = int(params.get("seed", 23))
-        frames_per_ring = max(12, min(40, int(params.get("num_frames", 21))))
+        frames_per_ring = max(8, min(40, int(params.get("num_frames", 16))))
         num_rings = max(1, min(3, int(params.get("orbit_rings", 2))))
         iterations = max(600, min(8000, int(params.get("iterations", 3000))))
         gpu_index = int(params.get("gpu_index", 0))
