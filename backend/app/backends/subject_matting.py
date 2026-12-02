@@ -1,9 +1,7 @@
-"""Subject cut-out (BiRefNet) for subject-only orbits.
-
-The photo's background can never be rebuilt in 360° from one view: SEVA invents a
-different one in every generated view and the splat trainer turns the disagreement
-into floaters and halos. Cutting the subject out first lets SEVA orbit just the
-subject on a flat background, and the same mattes then supervise the splat's alpha.
+"""Subject cut-out (BiRefNet): mattes for subject-only orbit videos and for finding
+moving people in 3D video. A single view's background can't be rebuilt from other
+angles, so subject-only training composites frames onto a flat background and
+supervises the splat's alpha with these mattes.
 """
 
 from __future__ import annotations
@@ -11,7 +9,10 @@ from __future__ import annotations
 import gc
 import logging
 import os
+import time
 from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
 
 import numpy as np
 from PIL import Image
@@ -23,7 +24,7 @@ MATTING_MODEL_ID = os.getenv("SPLATTER_MATTING_MODEL", "ZhengPeng7/BiRefNet")
 # so a later push to the repo can't change what runs here.
 MATTING_REVISION = os.getenv("SPLATTER_MATTING_REVISION", "e2bf8e4460fc8fa32bba5ea4d94b3233d367b0e4")
 MATTING_RES = 1024
-# Flat backdrop the subject is composited onto for SEVA and splat training
+# Flat backdrop the subject is composited onto for subject-only splat training
 SUBJECT_BG = (0.5, 0.5, 0.5)
 SUBJECT_BG_U8 = tuple(int(round(c * 255)) for c in SUBJECT_BG)
 # Subject occupies this fraction of the square crop's side
@@ -130,3 +131,46 @@ def crop_square(im: Image.Image, box: SubjectCrop, size: int, fill_rgb=SUBJECT_B
 
 def save_matte(alpha: np.ndarray, path) -> None:
     Image.fromarray((np.clip(alpha, 0, 1) * 255 + 0.5).astype(np.uint8)).save(path)
+
+
+def _check_cancelled(cancel_event: Any) -> None:
+    from .base import check_cancelled
+
+    check_cancelled(cancel_event)
+
+
+def load_matter(gpu_index: int) -> SubjectMatter | None:
+    try:
+        t0 = time.perf_counter()
+        matter = SubjectMatter(gpu_index)
+        logger.info("Subject matting model loaded in %.1fs", time.perf_counter() - t0)
+        return matter
+    except Exception as exc:
+        logger.warning("Subject cut-out unavailable (%s); using the full scene", exc)
+        return None
+
+
+def matte_frames(
+    frame_paths: list[Path], gpu_index: int, out_dir: Path, cancel_event: Any
+) -> list[np.ndarray] | None:
+    """BiRefNet mattes for every orbit frame (saved as PNGs for diagnosis)."""
+    matter = load_matter(gpu_index)
+    if matter is None:
+        return None
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        masks: list[np.ndarray] = []
+        covers: list[float] = []
+        for i, p in enumerate(frame_paths):
+            _check_cancelled(cancel_event)
+            m = clean_matte(matter(Image.open(p)))
+            masks.append(m)
+            covers.append(matte_coverage(m))
+            save_matte(m, out_dir / f"{i:03d}.png")
+        logger.info(
+            "Orbit frame mattes: subject coverage min %.1f%% / median %.1f%% / max %.1f%%",
+            100 * min(covers), 100 * float(np.median(covers)), 100 * max(covers),
+        )
+        return masks
+    finally:
+        matter.close()

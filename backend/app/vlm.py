@@ -1,13 +1,10 @@
 """OpenAI-compatible Vision-LLM Director (works with llama-swap, Ollama, vLLM).
 
-Provides 4 VLM-guided 3D Gaussian Splatting enhancements:
+Provides VLM-guided 3D Gaussian Splatting helpers:
 1. Semantic scene analysis, 2D overlay detection (e.g. camera timestamps), and
    object depth-rank layering.
-2. Overlay extraction + inpainting behind overlays + floating 3D Gaussian splat
-   layer generation so text/timestamps float cleanly in 3D space.
-3. Multi-view contact-sheet frame critic that scores SEVA orbit frames before
-   gsplat training so drifted/corrupted frames are down-weighted or dropped.
-4. Compositional 3DGS helpers (hero subject cropping & 3D depth-matched merging).
+2. Overlay extraction + inpainting behind overlays, or floating 3D Gaussian splat
+   layers so text/timestamps float cleanly in 3D space.
 """
 
 from __future__ import annotations
@@ -209,7 +206,7 @@ class VlmClient:
             f"User context / instructions: {user_prompt or '(none)'}\n\n"
             "Return JSON with:\n"
             '- "scene_type": one of "outdoor_group", "outdoor_scene", "indoor_room", "single_object"\n'
-            '- "recommended_backend": one of "sharp", "seva_orbit"\n'
+            '- "recommended_backend": one of "sharp", "flashworld"\n'
             '- "elevation_deg": ideal camera elevation angle in degrees (float, e.g. 0 to 15)\n'
             '- "fov_deg": estimated horizontal FOV in degrees (float, e.g. 45 to 75)\n'
             '- "surroundings_description": 1-sentence description of environment & lighting\n'
@@ -230,66 +227,6 @@ class VlmClient:
             model_override=model_override,
         )
         return VlmSceneAnalysis.model_validate(data)
-
-    def critique_orbit_frames(
-        self,
-        original_image: Image.Image,
-        frame_paths: list[Path],
-        model_override: str | None = None,
-    ) -> dict[int, float]:
-        """Score SEVA orbit frames via a numbered contact sheet (0.0..1.0 per frame)."""
-        if not frame_paths:
-            return {}
-
-        # Build a crisp numbered contact sheet so llama-swap sees all orbit angles in 1 call
-        n = len(frame_paths)
-        cols = min(6, max(1, math.ceil(math.sqrt(n))))
-        rows = math.ceil(n / cols)
-        tile = 224
-        sheet = Image.new("RGB", (cols * tile, rows * tile), (15, 18, 26))
-        draw = ImageDraw.Draw(sheet)
-
-        for idx, p in enumerate(frame_paths):
-            try:
-                im = Image.open(p).convert("RGB").resize((tile, tile), Image.Resampling.LANCZOS)
-                r, c = divmod(idx, cols)
-                x0, y0 = c * tile, r * tile
-                sheet.paste(im, (x0, y0))
-                draw.rectangle([x0 + 4, y0 + 4, x0 + 38, y0 + 24], fill=(0, 0, 0))
-                draw.text((x0 + 9, y0 + 8), f"#{idx}", fill=(56, 189, 248))
-            except Exception:
-                continue
-
-        system = (
-            "You are a 3D multi-view consistency critic for 3D Gaussian Splatting. "
-            "Return ONLY valid JSON."
-        )
-        user_msg = (
-            "Image 1 is the original photo. Image 2 is a numbered contact sheet of "
-            f"{n} synthesized 360° orbit views (#0 to #{n - 1}) around the same scene.\n"
-            "Score each frame from 0.1 (severely melted, distorted, duplicated limbs, "
-            "or broken geometry) to 1.0 (sharp, consistent with Image 1).\n"
-            "Always score frame #0 (original angle) as 1.0.\n"
-            'Return JSON: {"scores": {"0": 1.0, "1": 0.9, ...}, "dropped_reason": "..."}'
-        )
-
-        data = self.chat_vision_json(
-            system_prompt=system,
-            user_text=user_msg,
-            images=[original_image, sheet],
-            model_override=model_override,
-        )
-        raw_scores = data.get("scores", {})
-        weights: dict[int, float] = {}
-        for i in range(n):
-            val = raw_scores.get(str(i), raw_scores.get(i, 0.85))
-            try:
-                weights[i] = float(np.clip(float(val), 0.1, 1.0))
-            except Exception:
-                weights[i] = 0.85
-        weights[0] = 1.0
-        return weights
-
 
 def _segment_overlay_mask(
     roi_rgb: np.ndarray, color_hint: str = "bright"
@@ -384,7 +321,7 @@ def extract_and_clean_overlays(
     if full_inpaint_mask.max() == 0:
         return image, []
 
-    # Inpaint behind the overlay so SHARP/SEVA sees clean clothing/background
+    # Inpaint behind the overlay so the splat sees clean clothing/background
     bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
     cleaned_bgr = cv2.inpaint(bgr, full_inpaint_mask, inpaintRadius=5, flags=cv2.INPAINT_TELEA)
     cleaned_rgb = cv2.cvtColor(cleaned_bgr, cv2.COLOR_BGR2RGB)

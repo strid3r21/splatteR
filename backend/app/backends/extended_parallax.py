@@ -27,7 +27,7 @@ import numpy as np
 from PIL import Image, ImageFilter
 
 from ..config import settings
-from .backdrop import _quat_wxyz
+from .geometry import _quat_wxyz
 from .base import check_cancelled, run_cancellable
 from .gsplat_trainer import _write_gaussians_ply
 

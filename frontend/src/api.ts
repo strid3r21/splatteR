@@ -87,21 +87,13 @@ export async function fetchScene(sceneId: string): Promise<SceneRecord> {
 
 export interface SceneSettings {
   backend: string;
-  extraImages?: File[];
   name?: string;
   prompt?: string;
   seed?: number;
-  numFrames?: number;
-  orbitRings?: number;
-  sevaSteps?: number;
-  iterations?: number;
   gpuIndex?: number;
   useVlm?: boolean;
   vlmModel?: string;
   floatOverlays?: boolean;
-  vlmCritique?: boolean;
-  subjectOnly?: boolean;
-  backdrop?: boolean;
   extendedParallax?: boolean;
   parallaxStrength?: string;
   parallaxMethod?: string;
@@ -109,22 +101,14 @@ export interface SceneSettings {
 }
 
 function appendSettings(form: FormData, opts: SceneSettings): void {
-  for (const img of opts.extraImages ?? []) form.append("extra_images", img);
   form.append("backend", opts.backend);
   if (opts.name) form.append("name", opts.name);
   if (opts.prompt) form.append("prompt", opts.prompt);
   if (opts.seed !== undefined) form.append("seed", String(opts.seed));
-  if (opts.numFrames !== undefined) form.append("num_frames", String(opts.numFrames));
-  if (opts.orbitRings !== undefined) form.append("orbit_rings", String(opts.orbitRings));
-  if (opts.sevaSteps !== undefined) form.append("seva_steps", String(opts.sevaSteps));
-  if (opts.iterations !== undefined) form.append("iterations", String(opts.iterations));
   if (opts.gpuIndex !== undefined) form.append("gpu_index", String(opts.gpuIndex));
   if (opts.useVlm !== undefined) form.append("use_vlm", String(opts.useVlm));
   if (opts.vlmModel) form.append("vlm_model", opts.vlmModel);
   if (opts.floatOverlays !== undefined) form.append("float_overlays", String(opts.floatOverlays));
-  if (opts.vlmCritique !== undefined) form.append("vlm_critique", String(opts.vlmCritique));
-  if (opts.subjectOnly !== undefined) form.append("subject_only", String(opts.subjectOnly));
-  if (opts.backdrop !== undefined) form.append("backdrop", String(opts.backdrop));
   if (opts.extendedParallax !== undefined) form.append("extended_parallax", String(opts.extendedParallax));
   if (opts.parallaxStrength) form.append("parallax_strength", opts.parallaxStrength);
   if (opts.parallaxMethod) form.append("parallax_method", opts.parallaxMethod);
@@ -200,12 +184,11 @@ export async function generateVideoScene(file: File, v: VideoSettings): Promise<
 
 export async function retryScene(
   sceneId: string,
-  opts: SceneSettings & { keepExtraViews: boolean; video?: VideoSettings }
+  opts: SceneSettings & { video?: VideoSettings }
 ): Promise<SceneRecord> {
   const form = new FormData();
   appendSettings(form, opts);
   if (opts.video) appendVideoSettings(form, opts.video);
-  form.append("keep_extra_views", String(opts.keepExtraViews));
   const res = await fetch(`/api/scenes/${encodeURIComponent(sceneId)}/retry`, {
     method: "POST",
     body: form,

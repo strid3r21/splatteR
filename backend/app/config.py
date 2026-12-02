@@ -26,11 +26,8 @@ class Settings:
     ).resolve()
 
     # Model configuration
-    DEFAULT_BACKEND: str = os.getenv("SPLATTER_DEFAULT_BACKEND", "seva_orbit")
+    DEFAULT_BACKEND: str = os.getenv("SPLATTER_DEFAULT_BACKEND", "sharp")
     SHARP_CHECKPOINT: str | None = os.getenv("SHARP_CHECKPOINT") or None
-    ENABLE_DEMO_BACKEND: bool = (
-        os.getenv("SPLATTER_ENABLE_DEMO", "true").lower() == "true"
-    )
     MAX_UPLOAD_MB: int = int(os.getenv("SPLATTER_MAX_UPLOAD_MB", "50"))
     MAX_PLY_MB: int = int(os.getenv("SPLATTER_MAX_PLY_MB", "1024"))
     MAX_VIDEO_MB: int = int(os.getenv("SPLATTER_MAX_VIDEO_MB", "500"))

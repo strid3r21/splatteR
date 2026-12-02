@@ -3,7 +3,7 @@
 For orbit videos made by an image-to-video model (e.g. MiniMax H3 FL2VA with the photo
 as first AND last frame and a "camera orbits 360° around them, everything frozen"
 prompt): sample frames, recover every frame's camera and a dense point cloud with
-VGGT, then train a gsplat 3DGS at a much higher resolution than SEVA's 576 px views.
+VGGT, then train a high-resolution gsplat 3DGS.
 """
 
 from __future__ import annotations
@@ -195,10 +195,10 @@ class OrbitVideoBackend(SplatBackend):
 
             masks = None
             if subject_only:
-                from .seva_orbit_backend import _matte_frames
+                from .subject_matting import matte_frames
 
                 report(30, f"Cutting out the subject in {len(frames)} frames...")
-                masks = _matte_frames(frames, gpu_index, scene_dir / "masks", cancel)
+                masks = matte_frames(frames, gpu_index, scene_dir / "masks", cancel)
                 if masks is not None:
                     # Seed only from points on the subject
                     from .gsplat_trainer import hull_outside_fraction

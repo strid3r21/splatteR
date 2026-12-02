@@ -6,7 +6,7 @@ jobs.json: {"prompt": str, "seed": int, "steps": int,
             "jobs": [{"source": png, "mask": png (255 = generate), "out": png}, ...]}
 
 MOSS-Image + AnyPaint need transformers 5.x and a pinned DiffSynth-Studio, which would
-clash with SEVA/VGGT/BiRefNet, so they live in their own virtualenv (sharing torch with
+clash with VGGT/BiRefNet, so they live in their own virtualenv (sharing torch with
 the system site-packages) and are only ever driven through this script.
 """
 

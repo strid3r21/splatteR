@@ -58,4 +58,4 @@ jobs:
           cache-to: type=registry,ref=${{ steps.repo.outputs.image }}:buildcache,mode=max
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
-            org.opencontainers.image.description=splatteR 3D Gaussian Splat Studio (SEVA multi-ring orbit + gsplat, Apple SHARP)
+            org.opencontainers.image.description=splatteR 3D Gaussian Splat Studio (Apple SHARP, FlashWorld, orbit video, 3D video)

@@ -171,79 +171,6 @@ def _dilate_mask(m: np.ndarray, px: int) -> np.ndarray:
     return F.max_pool2d(t, 2 * px + 1, stride=1, padding=px)[0, 0].numpy()
 
 
-def _load_sharp_init_cloud(
-    sharp_ply_path: Path,
-    cam0_c2w: np.ndarray,
-    orbit_radius: float,
-    max_points: int = 45_000,
-    cam0_k: np.ndarray | None = None,
-    mask0: np.ndarray | None = None,
-) -> tuple[np.ndarray, np.ndarray] | None:
-    """Load Apple SHARP's metric 3D point cloud and align it into SEVA camera-0 world space."""
-    try:
-        from plyfile import PlyData
-
-        ply = PlyData.read(str(sharp_ply_path))
-        v = ply["vertex"].data
-        z = v["z"].astype(np.float32)
-        op = v["opacity"].astype(np.float32)
-        keep = (z > 0.15) & (op > -1.0)
-        if int(keep.sum()) < 500:
-            return None
-
-        pts = np.stack(
-            [v["x"][keep].astype(np.float32), v["y"][keep].astype(np.float32), z[keep]],
-            axis=-1,
-        )
-        # sharp's save_ply already converts its linear-RGB colours to sRGB
-        rgb = np.clip(
-            np.stack(
-                [
-                    v["f_dc_0"][keep].astype(np.float32) * SH_C0 + 0.5,
-                    v["f_dc_1"][keep].astype(np.float32) * SH_C0 + 0.5,
-                    v["f_dc_2"][keep].astype(np.float32) * SH_C0 + 0.5,
-                ],
-                axis=-1,
-            ),
-            0.02,
-            0.98,
-        )
-
-        if mask0 is not None and cam0_k is not None:
-            # Subject-only: SHARP also reconstructs the flat backdrop; keep the subject
-            u = cam0_k[0, 0] * pts[:, 0] / pts[:, 2] + cam0_k[0, 2]
-            v = cam0_k[1, 1] * pts[:, 1] / pts[:, 2] + cam0_k[1, 2]
-            h, w = mask0.shape
-            ui = np.clip(np.round(u).astype(np.int64), 0, w - 1)
-            vi = np.clip(np.round(v).astype(np.int64), 0, h - 1)
-            on_subject = (u >= 0) & (u < w) & (v >= 0) & (v < h) & (mask0[vi, ui] > 0.5)
-            if int(on_subject.sum()) < 500:
-                return None
-            pts, rgb = pts[on_subject], rgb[on_subject]
-
-        # Subsample evenly to keep optimization fast and well-balanced
-        if len(pts) > max_points:
-            idx = np.linspace(0, len(pts) - 1, max_points, dtype=np.int64)
-            pts = pts[idx]
-            rgb = rgb[idx]
-
-        # Scale SHARP's foreground median depth to match SEVA's orbit radius (so the
-        # hero subjects land right near the world origin (0, 0, 0) in SEVA's frame!)
-        med_z = float(np.percentile(pts[:, 2], 50 if mask0 is not None else 35))
-        if med_z > 1e-3:
-            pts = pts * (orbit_radius / med_z)
-
-        # Transform from camera-0 local OpenCV frame into SEVA world frame
-        R0 = cam0_c2w[:3, :3]
-        t0 = cam0_c2w[:3, 3]
-        world_pts = (pts @ R0.T) + t0[None, :]
-        logger.info("Initialized gsplat with %d SHARP 3D anchor points", len(world_pts))
-        return world_pts.astype(np.float32), rgb.astype(np.float32)
-    except Exception as exc:
-        logger.warning("Failed to load SHARP init cloud: %s", exc)
-        return None
-
-
 def train_gsplat_from_orbit(
     frame_paths: list[Path],
     c2w_list: np.ndarray,
@@ -254,8 +181,6 @@ def train_gsplat_from_orbit(
     scene_radius: float = 1.6,
     gpu_index: int = 0,
     progress_cb: Any = None,
-    frame_weights: list[float] | None = None,
-    init_sharp_ply: Path | None = None,
     anchor_views: list[int] | None = None,
     alpha_masks: list[np.ndarray] | None = None,
     init_points: tuple[np.ndarray, np.ndarray] | None = None,
@@ -269,9 +194,10 @@ def train_gsplat_from_orbit(
     supervised by the mattes, init points come from the masks' visual hull and nothing
     outside the subject survives export.
 
-    Designed specifically for sparse-view (21-32 frame) diffusion orbits like SEVA:
-    - Initializes from Apple SHARP's 3D point cloud aligned to camera 0 (when provided)
-      plus clean surrounding fill points for the unseen sides/back.
+    Used for orbit videos and moving-camera 3D video (posed frames from VGGT):
+    - Initializes from a supplied point cloud (`init_points`, e.g. VGGT's) plus clean
+      surrounding fill points, or a generic cloud when none is given.
+    - `ignore_masks` excludes pixels (e.g. moving people) from the loss.
     - Enforces strict anti-needle anisotropy loss + tight max-scale clamping so
       Gaussians stay clean and compact instead of stretching into spiky needles.
     - Prunes near-camera floaters and composites against random backgrounds so empty
@@ -296,7 +222,7 @@ def train_gsplat_from_orbit(
         if img_w == 0:
             img_w, img_h = im.size
         elif im.size != (img_w, img_h):
-            # Cover-resize + center-crop (same as SEVA) instead of stretching, so
+            # Cover-resize + center-crop instead of stretching, so
             # mismatched frames (e.g. user reference photos) keep the pinhole geometry.
             s = max(img_w / im.width, img_h / im.height)
             rw, rh = max(img_w, round(im.width * s)), max(img_h, round(im.height * s))
@@ -370,18 +296,7 @@ def train_gsplat_from_orbit(
     max_log_scale = math.log(max(eff_radius * 0.028, 5e-3))
 
     rng = np.random.default_rng(42)
-    sharp_init = (
-        _load_sharp_init_cloud(
-            init_sharp_ply,
-            c2w_list[0],
-            orbit_radius,
-            max_points=42_000,
-            cam0_k=ks_list[0] if subject_mode else None,
-            mask0=masks_np[0] if subject_mode else None,
-        )
-        if init_sharp_ply is not None and init_sharp_ply.exists()
-        else None
-    )
+    sharp_init: tuple[np.ndarray, np.ndarray] | None = None  # supplied init cloud
 
     if init_points is not None and len(init_points[0]) >= 500:
         # Caller-supplied cloud already in the training world frame (e.g. VGGT points)
@@ -513,17 +428,8 @@ def train_gsplat_from_orbit(
     strategy.check_sanity(params, optimizers)
     strategy_state = strategy.initialize_state(scene_scale=scene_scale)
 
-    if frame_weights is not None and len(frame_weights) == n_views:
-        w_arr = np.array([max(0.0, float(w)) for w in frame_weights], dtype=np.float32)
-        keep_mask = w_arr >= 0.25
-        if int(keep_mask.sum()) >= 4:
-            w_arr = np.where(keep_mask, w_arr, 0.0)
-        if w_arr.sum() <= 0:
-            w_arr = np.ones(n_views, dtype=np.float32)
-    else:
-        w_arr = np.ones(n_views, dtype=np.float32)
-
-    # Real photos (main + registered extras) are never filtered out
+    w_arr = np.ones(n_views, dtype=np.float32)
+    # Anchor views (e.g. the original photo) are oversampled
     anchors = [i for i in (anchor_views or [0]) if 0 <= i < n_views] or [0]
     for i in anchors:
         w_arr[i] = max(w_arr[i], 1.0)
@@ -532,7 +438,7 @@ def train_gsplat_from_orbit(
     sample_rng = np.random.default_rng(123)
 
     logger.info(
-        "Training unified gsplat 3DGS (%d views, %d active, %dx%d, init=%d pts, sharp_init=%s, "
+        "Training unified gsplat 3DGS (%d views, %d active, %dx%d, init=%d pts, supplied_init=%s, "
         "subject_only=%s, %d iters)...",
         n_views,
         int((w_arr > 0).sum()),
@@ -576,7 +482,6 @@ def train_gsplat_from_orbit(
         )
         strategy.step_pre_backward(params, optimizers, strategy_state, step, info)
 
-        # Full-frame SEVA views have no transparent background; avoid random neon BG noise
         pred = render_colors[0]
         gt = gt_images[v_idx]
         if ignore_t is not None and ignore_t[v_idx] is not None:

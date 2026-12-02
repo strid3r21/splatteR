@@ -8,7 +8,7 @@ RUN npm install
 COPY frontend/ ./
 RUN npm run build
 
-# ---- Stage 2: CUDA devel + Apple ml-sharp + SEVA + VGGT + gsplat + FastAPI ----
+# ---- Stage 2: CUDA devel + Apple ml-sharp + VGGT + gsplat + FastAPI (+ isolated model venvs) ----
 FROM nvidia/cuda:12.4.1-cudnn-devel-ubuntu22.04
 
 ENV DEBIAN_FRONTEND=noninteractive \
@@ -16,7 +16,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PIP_NO_CACHE_DIR=1 \
     SPLATTER_DATA_DIR=/data \
     SPLATTER_CACHE_DIR=/cache \
-    SPLATTER_DEFAULT_BACKEND=seva_orbit \
+    SPLATTER_DEFAULT_BACKEND=sharp \
     SPLATTER_FRONTEND_DIST=/app/frontend_dist \
     TORCH_HOME=/cache/torch \
     HF_HOME=/cache/huggingface \
@@ -44,7 +44,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN python3.11 -m venv /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
 
-# One torch for the whole image: ml-sharp pins torch==2.8.0 and SEVA needs >=2.6.
+# One torch for the app env: ml-sharp pins torch==2.8.0.
 # PIP_CONSTRAINT pins it for ALL later pip installs so nothing can silently swap it.
 RUN printf "torch==2.8.0\ntorchvision==0.23.0\n" > /opt/pip-constraints.txt
 ENV PIP_CONSTRAINT=/opt/pip-constraints.txt
@@ -57,14 +57,11 @@ RUN git clone --depth 1 https://github.com/apple-aiml-research/ml-sharp.git /opt
     cd /opt/ml-sharp && \
     pip install -r requirements.txt
 
-# Install Stable Virtual Camera (SEVA) for 360° outside-in orbit + gsplat 3DGS
-RUN git clone --depth 1 https://github.com/Stability-AI/stable-virtual-camera.git /opt/stable-virtual-camera && \
-    sed -i 's|stabilityai/stable-diffusion-2-1-base|sd2-community/stable-diffusion-2-1-base|g' /opt/stable-virtual-camera/seva/modules/autoencoder.py && \
-    pip install --no-deps -e /opt/stable-virtual-camera && \
-    pip install einops kornia omegaconf fire opencv-python-headless open-clip-torch transformers safetensors accelerate roma viser tyro colorama splines diffusers gradio
+# Shared deps: BiRefNet (transformers remote code, timm/kornia/einops), VGGT, VDA
+RUN pip install einops kornia omegaconf opencv-python-headless transformers safetensors accelerate huggingface_hub
 
-# VGGT (feed-forward camera pose estimation) registers extra subject photos to the main
-# photo so they can condition SEVA. --no-deps: it pins numpy<2, and its real deps
+# VGGT (feed-forward camera poses + dense points) for orbit videos and moving-camera
+# 3D video. --no-deps: it pins numpy<2, and its real deps
 # (Pillow, huggingface_hub, einops, safetensors, opencv) are already installed.
 RUN pip install --no-deps git+https://github.com/facebookresearch/vggt.git@a288dd0f14786c93483e45524328726ab7b1b4ce && \
     python -c "from vggt.models.vggt import VGGT; from vggt.utils.pose_enc import pose_encoding_to_extri_intri; print('VGGT import verified')"
@@ -78,7 +75,7 @@ RUN git clone https://github.com/DepthAnything/Video-Depth-Anything.git /opt/vid
     cd /opt/video-depth-anything && python -c "import sys; sys.path.insert(0, '.'); from video_depth_anything.video_depth import VideoDepthAnything; print('Video Depth Anything import OK')"
 
 # MOSS-Image + community AnyPaint adapter (inpainting for SHARP "extended parallax").
-# It needs transformers 5.x and a pinned DiffSynth-Studio, which would break SEVA/VGGT,
+# It needs transformers 5.x and a pinned DiffSynth-Studio, which would break the app env,
 # and its DiffSynth deps need torch >= 2.10, so it gets a fully separate venv with its own
 # torch (cu128 wheels, same driver requirement as the app) and no PIP_CONSTRAINT.
 # Runtime code and adapter are pinned to one revision and checked against its SHA256SUMS;
@@ -131,8 +128,8 @@ RUN pip install -r backend/requirements.txt
 COPY backend/ ./backend/
 COPY --from=frontend-builder /frontend/dist ./frontend_dist/
 
-# Build-time sanity check of the SEVA pipeline's Python deps
-RUN python -c "import torch, gsplat, seva, vggt, timm, cv2, plyfile; assert torch.__version__.startswith('2.8.0'), torch.__version__; from backend.app.backends import BACKENDS; print('torch', torch.__version__, 'backends', sorted(BACKENDS))"
+# Build-time sanity check of the app's Python deps
+RUN python -c "import torch, gsplat, vggt, timm, cv2, plyfile; assert torch.__version__.startswith('2.8.0'), torch.__version__; from backend.app.backends import BACKENDS; print('torch', torch.__version__, 'backends', sorted(BACKENDS))"
 
 RUN mkdir -p /data /cache
 

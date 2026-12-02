@@ -47,7 +47,6 @@ SCENE_ID_RE = re.compile(r"[0-9a-f]{12}")
 VIDEO_FILE_RE = re.compile(r"manifest\.json|f\d{4}\.sv16|static\.sv16")
 VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".webm", ".mkv"}
 PARALLAX_STRENGTHS = {"subtle", "standard", "wide"}
-MAX_EXTRA_VIEWS = 7  # main + 7 extras = 8 inputs, SEVA's sparse-view regime (P <= 8)
 
 if not settings.ADMIN_PASSWORD_EXPLICIT:
     logging.getLogger("splatter").warning(
@@ -587,26 +586,6 @@ def _resolve_backend(backend: str) -> str:
     return chosen_backend_id
 
 
-async def _save_extra_uploads(
-    uploads: list[UploadFile], scene_dir: Path, extra_views: list[str]
-) -> None:
-    """Append uploaded extra photos (any angle) to extra_views, up to MAX_EXTRA_VIEWS."""
-    max_bytes = settings.MAX_UPLOAD_MB * 1024 * 1024
-    for upload in uploads:
-        if len(extra_views) >= MAX_EXTRA_VIEWS:
-            break
-        if upload is None or not upload.filename:
-            continue
-        ref_ext = Path(upload.filename).suffix.lower()
-        if ref_ext not in IMAGE_EXTS:
-            continue
-        ref_bytes = await upload.read(max_bytes + 1)
-        if 0 < len(ref_bytes) <= max_bytes:
-            ref_path = scene_dir / f"extra_{len(extra_views):02d}{ref_ext}"
-            ref_path.write_bytes(ref_bytes)
-            extra_views.append(str(ref_path))
-
-
 def _queue_scene(
     scene_id: str,
     image_path: Path,
@@ -663,17 +642,10 @@ def _resolve_gpu(requested: int) -> int:
 def _settings_params(
     seed: int,
     prompt: str,
-    num_frames: int,
-    orbit_rings: int,
-    seva_steps: int,
-    iterations: int,
     gpu_index: int,
     use_vlm: bool,
     vlm_model: str,
     float_overlays: bool,
-    vlm_critique: bool,
-    subject_only: bool = True,
-    backdrop: bool = False,
     extended_parallax: bool = False,
     parallax_strength: str = "standard",
     parallax_method: str = "flashworld",
@@ -683,17 +655,10 @@ def _settings_params(
         "seed": seed,
         "prompt": prompt.strip(),
         "gpu_requested": gpu_index,
-        "num_frames": num_frames,
-        "orbit_rings": orbit_rings,
-        "seva_steps": seva_steps,
-        "iterations": iterations,
         "gpu_index": _resolve_gpu(gpu_index),
         "use_vlm": use_vlm,
         "vlm_model": vlm_model.strip(),
         "float_overlays": float_overlays,
-        "vlm_critique": vlm_critique,
-        "subject_only": subject_only,
-        "backdrop": backdrop,
         "extended_parallax": extended_parallax,
         "parallax_strength": parallax_strength if parallax_strength in PARALLAX_STRENGTHS else "standard",
         "parallax_method": parallax_method if parallax_method in ("flashworld", "anypaint") else "flashworld",
@@ -706,25 +671,14 @@ def _settings_params(
 @app.post("/api/scenes/generate", response_model=SceneRecord)
 async def generate_scene(
     file: UploadFile = File(...),
-    left_image: UploadFile | None = File(default=None),
-    right_image: UploadFile | None = File(default=None),
-    back_image: UploadFile | None = File(default=None),
-    extra_images: list[UploadFile] = File(default=[]),
     backend: str = Form(default=""),
     name: str = Form(default=""),
     prompt: str = Form(default=""),
     seed: int = Form(default=23),
-    num_frames: int = Form(default=16),
-    orbit_rings: int = Form(default=2),
-    seva_steps: int = Form(default=30),
-    iterations: int = Form(default=3000),
     gpu_index: int = Form(default=-1),
     use_vlm: bool = Form(default=False),
     vlm_model: str = Form(default=""),
     float_overlays: bool = Form(default=True),
-    vlm_critique: bool = Form(default=True),
-    subject_only: bool = Form(default=True),
-    backdrop: bool = Form(default=False),
     extended_parallax: bool = Form(default=False),
     parallax_strength: str = Form(default="standard"),
     parallax_method: str = Form(default="flashworld"),
@@ -754,18 +708,10 @@ async def generate_scene(
     image_path = scene_dir / f"input{ext}"
     image_path.write_bytes(content)
 
-    # Extra photos of the subject (any angle): poses are estimated jointly with the main
-    # photo, so no angle labels are needed. Legacy left/right/back fields count as extras.
-    extra_views: list[str] = []
-    legacy = [u for u in (left_image, right_image, back_image) if u is not None]
-    await _save_extra_uploads([*legacy, *(extra_images or [])], scene_dir, extra_views)
-
     params = _settings_params(
-        seed, prompt, num_frames, orbit_rings, seva_steps, iterations, gpu_index,
-        use_vlm, vlm_model, float_overlays, vlm_critique, subject_only, backdrop,
+        seed, prompt, gpu_index, use_vlm, vlm_model, float_overlays,
         extended_parallax, parallax_strength, parallax_method, overlay_mode,
     )
-    params["extra_views"] = extra_views
     return _queue_scene(
         scene_id,
         image_path,
@@ -896,23 +842,16 @@ async def generate_video_scene(
 @app.post("/api/scenes/{scene_id}/retry", response_model=SceneRecord)
 async def retry_scene(
     scene_id: str,
-    extra_images: list[UploadFile] = File(default=[]),
-    keep_extra_views: bool = Form(default=True),
     backend: str = Form(default=""),
     name: str = Form(default=""),
     prompt: str = Form(default=""),
     seed: int = Form(default=23),
-    num_frames: int = Form(default=16),
-    orbit_rings: int = Form(default=2),
-    seva_steps: int = Form(default=30),
-    iterations: int = Form(default=3000),
+    iterations: int = Form(default=5000),
     gpu_index: int = Form(default=-1),
     use_vlm: bool = Form(default=False),
     vlm_model: str = Form(default=""),
     float_overlays: bool = Form(default=True),
-    vlm_critique: bool = Form(default=True),
     subject_only: bool = Form(default=True),
-    backdrop: bool = Form(default=False),
     extended_parallax: bool = Form(default=False),
     parallax_strength: str = Form(default="standard"),
     parallax_method: str = Form(default="flashworld"),
@@ -931,8 +870,8 @@ async def retry_scene(
     target_splats: int = Form(default=500_000),
     user: UserRecord = Depends(get_current_user),
 ) -> SceneRecord:
-    """Re-run a scene's input photo (and optionally its extra photos) as a NEW scene
-    with new settings, leaving the original untouched for comparison."""
+    """Re-run a scene's input photo or video as a NEW scene with new settings, leaving
+    the original untouched for comparison."""
     source = _get_owned_scene(scene_id, user)
     if source.kind == "video":
         src_video = _source_video_path(scene_id)
@@ -960,29 +899,20 @@ async def retry_scene(
     src_image = storage.get_image_path(scene_id)
     if src_image is None:
         raise HTTPException(status_code=400, detail="Original input image is missing.")
-    chosen_backend_id = _resolve_backend(backend or source.backend)
+    # Scenes made with a method that no longer exists retry with the default one
+    chosen_backend_id = _resolve_backend(
+        backend or (source.backend if source.backend in BACKENDS else "")
+    )
 
     new_id = uuid.uuid4().hex[:12]
     new_dir = storage.scene_dir(new_id)
     image_path = new_dir / src_image.name
     shutil.copy2(src_image, image_path)
 
-    extra_views: list[str] = []
-    if keep_extra_views:
-        for old in source.params.get("extra_views") or []:
-            old_p = Path(str(old))
-            if old_p.exists() and len(extra_views) < MAX_EXTRA_VIEWS:
-                dst = new_dir / f"extra_{len(extra_views):02d}{old_p.suffix.lower()}"
-                shutil.copy2(old_p, dst)
-                extra_views.append(str(dst))
-    await _save_extra_uploads(list(extra_images or []), new_dir, extra_views)
-
     params = _settings_params(
-        seed, prompt, num_frames, orbit_rings, seva_steps, iterations, gpu_index,
-        use_vlm, vlm_model, float_overlays, vlm_critique, subject_only, backdrop,
+        seed, prompt, gpu_index, use_vlm, vlm_model, float_overlays,
         extended_parallax, parallax_strength, parallax_method, overlay_mode,
     )
-    params["extra_views"] = extra_views
     params["retry_of"] = scene_id
     return _queue_scene(
         new_id,
@@ -1075,7 +1005,7 @@ def get_scene_debug_sheet(
     return FileResponse(path, media_type="image/jpeg")
 
 
-DIAG_DIRS = ("seva_frames", "masks", "parallax_views", "orbit_frames")
+DIAG_DIRS = ("seva_frames", "masks", "parallax_views", "orbit_frames")  # seva_frames: old scenes
 
 
 @app.get("/api/scenes/{scene_id}/log")

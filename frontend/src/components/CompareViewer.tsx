@@ -22,7 +22,7 @@ interface Pane {
  * Map the driver's camera onto the follower: orbit-target to orbit-target, the same
  * rotation relative to each start view, and zoom scaled by the ratio of start distances.
  * Two runs of the same photo with the same start view therefore match exactly, and
- * scenes in different frames (e.g. SEVA vs SHARP) still orbit their own subject.
+ * scenes in different frames (e.g. an orbit video vs SHARP) still orbit their own subject.
  */
 export function linkCamera(d: Pane, f: Pane, pos: THREE.Vector3, quat: THREE.Quaternion, target: THREE.Vector3) {
   const rot = f.startQuat.clone().multiply(d.startQuat.clone().invert());
@@ -47,10 +47,7 @@ function describe(scene: SceneRecord): string {
   } else if (scene.backend === "flashworld") {
     bits.push(`±${{ subtle: 15, standard: 25, wide: 35 }[p.parallax_strength as string] ?? 25}°`);
   } else if (scene.backend === "seva_orbit") {
-    if (p.orbit_rings) bits.push(`${p.orbit_rings} rings × ${p.num_frames} views`);
-    if (p.seva_steps) bits.push(`${p.seva_steps} steps`);
-    if (p.iterations) bits.push(`${p.iterations} iters`);
-    if (p.subject_only !== undefined) bits.push(p.subject_only ? "subject only" : "full scene");
+    bits.push("SEVA (retired)");
   }
   if (scene.duration_seconds) bits.push(`${scene.duration_seconds}s`);
   return bits.join(" · ");

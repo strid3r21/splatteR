@@ -61,12 +61,12 @@ def run_cancellable(
 ) -> subprocess.CompletedProcess[str]:
     """subprocess.run(..., capture_output=True, text=True) that a cancel event can kill.
 
-    The child runs in its own process group so the whole tree (e.g. SEVA's Python
+    The child runs in its own process group so the whole tree (e.g. a worker's Python
     process and any workers) is terminated on cancel. Output goes to temp files to
     avoid pipe-buffer deadlocks on long, chatty runs.
 
     `markers` maps substrings to None; each is set to the seconds since start at which
-    it first appeared in stdout/stderr (used to split SEVA model-load vs sampling time).
+    it first appeared in stdout/stderr (e.g. to split model-load vs compute time).
     """
     import time as _time
 

@@ -98,8 +98,13 @@ export const GalleryModal: React.FC<GalleryModalProps> = ({
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose, renaming]);
 
-  const methodName = (id: string) =>
-    id === "imported" ? "Imported .ply" : backends.find((b) => b.id === id)?.name ?? id;
+  const RETIRED: Record<string, string> = {
+    imported: "Imported .ply",
+    seva_orbit: "SEVA 360° (retired)",
+    demo: "Quick Preview (retired)",
+    trellis: "TRELLIS (retired)",
+  };
+  const methodName = (id: string) => backends.find((b) => b.id === id)?.name ?? RETIRED[id] ?? id;
   const methods = useMemo(() => [...new Set(scenes.map((s) => s.backend))].sort(), [scenes]);
 
   const visible = useMemo(() => {

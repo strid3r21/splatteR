@@ -398,11 +398,11 @@ export const SplatViewer: React.FC<SplatViewerProps> = ({ scene, onCancel, onRet
         </div>
       )}
 
-      {/* Top-Right Source Image / SEVA Orbit Video PiP */}
+      {/* Top-Right Source Image / orbit video PiP */}
       {scene && (scene.orbit_url || scene.image_url) && showSourceImage && (
         <div className="source-pip">
           <div className="source-pip-header">
-            <span>{scene.orbit_url ? "SEVA 360° Orbit" : "Source Image"}</span>
+            <span>{scene.orbit_url ? (scene.backend === "seva_orbit" ? "SEVA 360° Orbit" : "Orbit video") : "Source Image"}</span>
             <button
               className="icon-btn-xs"
               onClick={() => setShowSourceImage(false)}
@@ -483,7 +483,7 @@ export const SplatViewer: React.FC<SplatViewerProps> = ({ scene, onCancel, onRet
             className="toolbar-btn"
             href={sceneDiagnosticsUrl(scene.id)}
             download
-            title="Download logs, debug renders and SEVA frames (.zip)"
+            title="Download logs, debug renders and frames used (.zip)"
           >
             <FileText size={15} />
             <span>Logs</span>
@@ -569,7 +569,7 @@ export const SplatViewer: React.FC<SplatViewerProps> = ({ scene, onCancel, onRet
               )}
             {typeof scene.vlm_analysis.critic_dropped_frames === "number" && (
               <div>
-                <strong>SEVA Critic:</strong> filtered{" "}
+                <strong>Frame critic:</strong> filtered{" "}
                 {scene.vlm_analysis.critic_dropped_frames} drifted frame(s)
               </div>
             )}

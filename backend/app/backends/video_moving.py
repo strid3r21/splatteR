@@ -36,7 +36,7 @@ MIN_DYNAMIC_FRACTION = 0.002
 
 
 def _quat_from_mat(r: np.ndarray) -> np.ndarray:
-    from .backdrop import _quat_wxyz
+    from .geometry import _quat_wxyz
 
     return _quat_wxyz(r)
 

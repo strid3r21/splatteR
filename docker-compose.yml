@@ -1,5 +1,5 @@
 services:
-  # SEVA multi-ring orbit + gsplat (and Apple SHARP). SEVA needs ~9 GB VRAM free.
+  # Apple SHARP / FlashWorld scenes, orbit videos and 3D video (GPU)
   splatter:
     build:
       context: .
@@ -10,8 +10,7 @@ services:
     ports:
       - "${SPLATTER_PORT:-7077}:8080"
     environment:
-      - SPLATTER_DEFAULT_BACKEND=seva_orbit
-      - SPLATTER_ENABLE_DEMO=true
+      - SPLATTER_DEFAULT_BACKEND=sharp
       - SPLATTER_ADMIN_USER=${SPLATTER_ADMIN_USER:-admin}
       - SPLATTER_ADMIN_PASSWORD=${SPLATTER_ADMIN_PASSWORD:-splatter}
       - SPLATTER_VLM_API_URL=${SPLATTER_VLM_API_URL:-}
@@ -29,25 +28,6 @@ services:
             - driver: nvidia
               count: all
               capabilities: [gpu]
-
-  # Lightweight CPU-only profile for testing the WebGL 3D viewer without GPU / model weights
-  # Run with: docker compose --profile dev up -d --build splatter-dev
-  splatter-dev:
-    profiles: ["dev"]
-    build:
-      context: .
-      dockerfile: docker/Dockerfile.dev
-    image: splatter:dev
-    container_name: splatter-dev
-    restart: unless-stopped
-    ports:
-      - "${SPLATTER_DEV_PORT:-8082}:8080"
-    environment:
-      - SPLATTER_DEFAULT_BACKEND=demo
-      - SPLATTER_ENABLE_DEMO=true
-    volumes:
-      - splatter_data:/data
-      - splatter_cache:/cache
 
 volumes:
   splatter_data:

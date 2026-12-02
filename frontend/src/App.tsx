@@ -84,7 +84,7 @@ export const App: React.FC = () => {
   };
 
   const [system, setSystem] = useState<SystemInfo | null>(null);
-  const [selectedBackend, setSelectedBackend] = useState<string>("seva_orbit");
+  const [selectedBackend, setSelectedBackend] = useState<string>("sharp");
   const [scenes, setScenes] = useState<SceneRecord[]>([]);
   const [selectedSceneId, setSelectedSceneId] = useState<string | null>(null);
   // Up to two completed splat scenes picked for the side-by-side compare view
@@ -175,21 +175,13 @@ export const App: React.FC = () => {
 
   const settingsFrom = (opts: GenerateOptions) => ({
     backend: selectedBackend,
-    extraImages: opts.extraImages,
     name: opts.name,
     prompt: opts.prompt,
     seed: opts.seed,
-    numFrames: opts.numFrames,
-    orbitRings: opts.orbitRings,
-    sevaSteps: opts.sevaSteps,
-    iterations: opts.iterations,
     gpuIndex: opts.gpuIndex,
     useVlm: opts.useVlm,
     vlmModel: opts.vlmModel,
     floatOverlays: opts.floatOverlays,
-    vlmCritique: opts.vlmCritique,
-    subjectOnly: opts.subjectOnly,
-    backdrop: opts.backdrop,
     extendedParallax: opts.extendedParallax,
     parallaxStrength: opts.parallaxStrength,
     parallaxMethod: opts.parallaxMethod,
@@ -233,7 +225,6 @@ export const App: React.FC = () => {
       () =>
         retryScene(sourceId, {
           ...settingsFrom(opts),
-          keepExtraViews: opts.keepExtraViews,
           video: opts.isVideo ? { ...opts.video, gpuIndex: opts.gpuIndex } : undefined,
         }),
       "Failed to start retry."
