@@ -334,18 +334,19 @@ def train_gsplat_from_orbit(
     scene_scale = max(orbit_radius, 0.5)
     eff_radius = max(0.35, orbit_radius * 0.65)
     min_cam_clearance = orbit_radius * 0.28
-    # Orbit captures have content in two places only: the subject inside the camera ring
-    # and the background well beyond it. Splats in the band around the cameras exist only
-    # to explain one generated view's hallucinated background ("floaters") and wreck
-    # every other viewpoint, so the band is kept empty.
-    band_lo, band_hi = 0.6 * orbit_radius, 2.0 * orbit_radius
+    # Subject-only mode: the subject lies well inside the camera ring (the crop frames it
+    # at 80%), so anything beyond band_lo is background that must not exist.
+    band_lo = 0.6 * orbit_radius
 
     def _in_keepout(means: torch.Tensor) -> torch.Tensor:
         d = torch.linalg.norm(means, dim=-1)
         near_cam = torch.cdist(means, cam_positions).min(dim=-1).values < min_cam_clearance
         if subject_mode:  # no background at all: everything past the subject is out
             return (d > band_lo) | near_cam
-        return ((d > band_lo) & (d < band_hi)) | near_cam
+        # Full scenes: real content (walls, tables, windows) often sits 0.6-2x the orbit
+        # radius from the centre, so a radial keep-out band crushed whole rooms into a
+        # ball. Only the space right around each camera is kept clear.
+        return near_cam
 
     # Tight scale bounds make spiky needles and giant blobs mathematically impossible
     min_log_scale = math.log(max(eff_radius * 0.0015, 1e-4))

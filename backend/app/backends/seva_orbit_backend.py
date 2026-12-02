@@ -717,8 +717,8 @@ class SevaOrbitBackend(SplatBackend):
                 camera_override["camera_up"] = [round(float(v), 4) for v in cam_up]
                 camera_override["initial_position"] = [round(float(v), 4) for v in cam_pos]
                 camera_override["initial_look_at"] = [0.0, 0.0, 0.0]
-                # Training keeps 0.6-2.0x orbit radius empty; stop zoom-out before the
-                # viewer passes through the background shell.
+                # Full scenes: stop zoom-out before the viewer leaves the camera ring
+                # and sees the unconstrained outside of the reconstruction.
                 orbit_r = float(np.median(np.linalg.norm(c2ws[:, :3, 3], axis=-1)))
                 # A subject-only splat has nothing to fly through: allow a wider zoom-out
                 free_zoom = prep.subject_only and not backdrop_added
