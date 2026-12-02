@@ -302,7 +302,8 @@ def run_extended_parallax(
                 cancel, on_poll=poll, cwd=str(tmp_dir), env=env,
             )
             if proc.returncode != 0:
-                tail = (proc.stderr or proc.stdout or "").strip()[-2000:]
+                errors = [l[6:] for l in (proc.stdout or "").splitlines() if l.startswith("ERROR ")]
+                tail = errors[-1] if errors else (proc.stderr or proc.stdout or "").strip()[-2000:]
                 raise RuntimeError(f"MOSS AnyPaint failed (exit {proc.returncode}): {tail}")
 
             # Keep every known pixel exactly; blend only a soft seam into the fill

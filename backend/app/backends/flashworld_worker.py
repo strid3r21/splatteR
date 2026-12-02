@@ -98,6 +98,66 @@ def focal_px(img, w: int, h: int) -> float:
     return f35 * math.hypot(w, h) / math.hypot(36.0, 24.0)
 
 
+# FlashWorld's own loader peaks around 60 GB of system RAM (fp32 text encoder and
+# transformer plus a fully read 21 GB checkpoint), which can freeze an Unraid host
+# (no container memory limit, OS in RAM). With the patches below it is ~25 GB.
+MIN_FREE_RAM_GB = 30.0
+FIRST_RUN_DISK_GB = 70.0  # ~50 GB of downloads plus headroom
+
+
+def available_ram_gb() -> float | None:
+    """Free RAM visible to this container: host MemAvailable, capped by a cgroup limit."""
+    avail = None
+    try:
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            if line.startswith("MemAvailable:"):
+                avail = int(line.split()[1]) / 2**20
+    except OSError:
+        pass
+    try:
+        limit = Path("/sys/fs/cgroup/memory.max").read_text().strip()
+        used = int(Path("/sys/fs/cgroup/memory.current").read_text().strip())
+        if limit != "max":
+            room = (int(limit) - used) / 2**30
+            avail = room if avail is None else min(avail, room)
+    except (OSError, ValueError):
+        pass
+    return avail
+
+
+def _lower_ram_loading(fw_app, torch) -> None:
+    """Load FlashWorld with ~25 GB peak RAM instead of ~60 GB, without editing its code.
+
+    - UMT5 text encoder and Wan transformer load in bf16 (their stored precision) instead
+      of being expanded to fp32; the transformer is converted to fp8 right after anyway.
+    - The 21 GB FlashWorld checkpoint is memory-mapped instead of read into RAM.
+    """
+    def force_bf16(cls):
+        original = cls.from_pretrained.__func__
+
+        def from_pretrained(klass, *args, **kwargs):
+            kwargs["torch_dtype"] = torch.bfloat16
+            kwargs.setdefault("low_cpu_mem_usage", True)
+            return original(klass, *args, **kwargs)
+
+        cls.from_pretrained = classmethod(from_pretrained)
+
+    force_bf16(fw_app.UMT5EncoderModel)
+    force_bf16(fw_app.WanTransformer3DModel)
+
+    original_load = torch.load
+
+    def load(f, *args, **kwargs):
+        if isinstance(f, (str, os.PathLike)) and str(f).endswith(".ckpt"):
+            try:
+                return original_load(f, *args, **{**kwargs, "mmap": True})
+            except RuntimeError as exc:  # legacy (non-zip) checkpoints can't be mmapped
+                print(f"WARN checkpoint not mmappable ({exc}); loading into RAM", flush=True)
+        return original_load(f, *args, **kwargs)
+
+    torch.load = load
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--image", type=Path, required=True)
@@ -117,13 +177,54 @@ def main() -> int:
     os.chdir(FW_DIR)
     import numpy as np
     import torch
-    from huggingface_hub import hf_hub_download
+    import shutil
+
+    from huggingface_hub import hf_hub_download, try_to_load_from_cache
     from PIL import Image, ImageOps
     from plyfile import PlyData, PlyElement
 
-    progress("Loading FlashWorld (Wan2.2-5B; first run downloads ~35 GB)...")
+    # Refuse to start a big first download onto a nearly full disk: on Unraid the
+    # appdata pool usually also holds docker.img, and filling it hangs Docker.
+    missing = [
+        (repo, fname, rev) for repo, fname, rev in (
+            (CKPT_REPO, "model.ckpt", CKPT_REV),
+            ("Wan-AI/Wan2.2-TI2V-5B-Diffusers", "transformer/diffusion_pytorch_model-00001-of-00005.safetensors", None),
+            ("Wan-AI/Wan2.2-TI2V-5B-Diffusers", "text_encoder/model-00001-of-00003.safetensors", None),
+        )
+        if not isinstance(try_to_load_from_cache(repo, fname, revision=rev), str)
+    ]
+    if missing:
+        cache_dir = Path(os.environ.get("HF_HOME", Path.home() / ".cache" / "huggingface"))
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        free = shutil.disk_usage(cache_dir).free / 2**30
+        if free < FIRST_RUN_DISK_GB:
+            print(
+                f"ERROR FlashWorld must download ~50 GB of models but only {free:.0f} GB is free "
+                f"on the model cache disk ({cache_dir}); it needs {FIRST_RUN_DISK_GB:.0f} GB. "
+                "Free space on the pool holding appdata (it usually also holds docker.img).",
+                flush=True,
+            )
+            return 4
+        print(f"First run: downloading models ({free:.0f} GB free on the cache disk)", flush=True)
+
+    avail = available_ram_gb()
+    if avail is not None and avail < MIN_FREE_RAM_GB:
+        print(
+            f"ERROR FlashWorld needs about {MIN_FREE_RAM_GB:.0f} GB of free system RAM to load; "
+            f"only {avail:.1f} GB is available. Stop other containers/VMs or add RAM.",
+            flush=True,
+        )
+        return 4
+    progress(
+        "Loading FlashWorld (Wan2.2-5B; first run downloads ~50 GB)"
+        + (f", {avail:.0f} GB RAM free" if avail is not None else "")
+        + "..."
+    )
     t0 = time.time()
-    from app import GenerationSystem  # noqa: E402  (pinned FlashWorld code)
+    import app as fw_app  # noqa: E402  (pinned FlashWorld code)
+    from app import GenerationSystem  # noqa: E402
+
+    _lower_ram_loading(fw_app, torch)
 
     ckpt = hf_hub_download(CKPT_REPO, "model.ckpt", revision=CKPT_REV)
     try:

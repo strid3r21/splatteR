@@ -99,7 +99,8 @@ class FlashWorldBackend(SplatBackend):
                     if callable(progress_cb):
                         progress_cb(25, "Out of GPU memory: retrying FlashWorld in low-VRAM mode (slow)...")
                     continue
-                tail = (proc.stderr or proc.stdout or "").strip()[-2000:]
+                errors = [l[6:] for l in (proc.stdout or "").splitlines() if l.startswith("ERROR ")]
+                tail = errors[-1] if errors else (proc.stderr or proc.stdout or "").strip()[-2000:]
                 raise RuntimeError(f"FlashWorld failed (exit {proc.returncode}): {tail}")
 
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
