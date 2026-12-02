@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   Camera,
+  HardDrive,
   CheckCircle2,
   Cpu,
   Loader2,
@@ -10,6 +11,8 @@ import {
   Upload,
   X,
 } from "lucide-react";
+import { MediaBrowser, type MediaPick } from "./MediaBrowser";
+import { mediaFileUrl, mediaThumbUrl } from "../api";
 import { CameraScan, cameraScanSupported, SCAN_MAX_S } from "./CameraScan";
 import type { BackendInfo, GpuInfo, SceneRecord, VlmStatus } from "../types";
 
@@ -50,6 +53,8 @@ export interface GenerateOptions {
   isVideo: boolean;
   video: VideoOptions;
   file: File | null;
+  /** picked from the server's media folder: sent as a path, not uploaded */
+  mediaPath?: string;
   name: string;
   prompt: string;
   seed: number;
@@ -74,6 +79,8 @@ interface UploadPanelProps {
   retrySource: SceneRecord | null;
   onClearRetry: () => void;
   isSubmitting: boolean;
+  /** the server has a media folder mounted */
+  mediaFolder?: boolean;
 }
 
 const num = (v: unknown, fallback: number): number =>
@@ -90,10 +97,16 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
   retrySource,
   onClearRetry,
   isSubmitting,
+  mediaFolder,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const captureInputRef = useRef<HTMLInputElement | null>(null);
   const [scanning, setScanning] = useState(false);
+  const [showMedia, setShowMedia] = useState(false);
+  const [mediaPick, setMediaPick] = useState<MediaPick | null>(null);
+  // no live camera (plain HTTP): pick object/room, then the phone's camera app records
+  const [scanChoice, setScanChoice] = useState(false);
+  const scanTargetRef = useRef<"subject" | "place">("subject");
 
   const [file, setFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
@@ -191,6 +204,7 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
   const handleFilePick = (picked: File | undefined | null) => {
     if (!picked) return;
     if (retrySource) onClearRetry(); // a new photo means a fresh scene, not a retry
+    setMediaPick(null);
     setFile(picked);
     if (isVideoFile(picked)) {
       setVideoStart(0);
@@ -199,6 +213,13 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
     }
     const stem = picked.name.replace(/\.[^.]+$/, "");
     setSceneName(stem);
+  };
+
+  const handleMediaPick = (pick: MediaPick) => {
+    setShowMedia(false);
+    // a stand-in File keeps the photo/video logic; the server reads the real file
+    handleFilePick(new File([], pick.name, { type: pick.kind === "video" ? "video/mp4" : "image/jpeg" }));
+    setMediaPick(pick);
   };
 
   /** A walk-around recording from the phone camera -> orbit video -> one 3D scene. */
@@ -217,7 +238,7 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
 
   const startScan = () => {
     if (cameraScanSupported()) setScanning(true);
-    else captureInputRef.current?.click(); // plain HTTP: the phone's own camera app
+    else setScanChoice((v) => !v);
   };
 
   const handleDrop = (e: React.DragEvent) => {
@@ -262,6 +283,7 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
         stableDepth,
       },
       file,
+      mediaPath: mediaPick?.path,
       name: sceneName.trim(),
       prompt: prompt.trim(),
       seed,
@@ -281,7 +303,11 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
     }
   };
 
-  const shownPreview = previewUrl ?? (isRetry ? retrySource?.image_url ?? null : null);
+  const shownPreview = mediaPick
+    ? mediaPick.kind === "video"
+      ? mediaFileUrl(mediaPick.path)
+      : mediaThumbUrl(mediaPick.path)
+    : previewUrl ?? (isRetry ? retrySource?.image_url ?? null : null);
 
   return (
     <form className="panel-section" onSubmit={handleSubmit}>
@@ -361,10 +387,23 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
         hidden
         onChange={(e) => {
           const f = e.target.files?.[0];
-          if (f) handleScan(f, null, "subject");
+          if (f) handleScan(f, null, scanTargetRef.current);
+          setScanChoice(false);
           e.target.value = "";
         }}
       />
+      {mediaFolder && (
+        <button
+          type="button"
+          className="secondary-btn scan-launch"
+          onClick={() => setShowMedia(true)}
+          title="Pick a photo or video from the folder mounted on the server (nothing is uploaded)"
+        >
+          <HardDrive size={14} />
+          <span>{mediaPick ? `Server folder: ${mediaPick.name}` : "Pick from server folder"}</span>
+        </button>
+      )}
+      {showMedia && <MediaBrowser onClose={() => setShowMedia(false)} onPick={handleMediaPick} />}
       <button
         type="button"
         className="secondary-btn scan-launch"
@@ -374,6 +413,30 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
         <Camera size={14} />
         <span>Scan with camera</span>
       </button>
+      {scanChoice && (
+        <div className="scan-choice">
+          <span>What are you scanning? Record a slow 15–30 s walk-around; it must stay still.</span>
+          <div className="segmented">
+            {(
+              [
+                ["subject", "Object / person"],
+                ["place", "Room / place"],
+              ] as const
+            ).map(([t, label]) => (
+              <button
+                key={t}
+                type="button"
+                onClick={() => {
+                  scanTargetRef.current = t;
+                  captureInputRef.current?.click();
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
       {scanning && <CameraScan onClose={() => setScanning(false)} onCaptured={(f, s, t) => handleScan(f, s, t)} />}
 
       <div className="field-group">

@@ -25,7 +25,7 @@ from .auth import COOKIE_NAME, SESSION_TTL_SECONDS, PublicUser, UserRecord, User
 from .backends import BACKENDS
 from .backends.base import JobCancelled
 from .joblog import JOB_LOG_NAME, capture_job_log
-from . import sysstats
+from . import media, sysstats
 from .backends.sharp_video_backend import MAX_DURATION_S, VIDEO_DIR_NAME
 from .config import settings
 from .models import GpuInfo, SceneRecord, SystemInfo, VlmStatus
@@ -555,7 +555,49 @@ def system_info(_: UserRecord = Depends(get_current_user)) -> SystemInfo:
             default_model=vlm_client.model or (vlm_models[0] if vlm_models else ""),
             available_models=vlm_models,
         ),
+        media_folder=media.root() is not None,
     )
+
+
+@app.get("/api/media/list")
+def media_list(path: str = "", offset: int = 0, _: UserRecord = Depends(get_current_user)) -> dict:
+    """Folders and photos/videos in the mounted media folder (read-only)."""
+    try:
+        return media.listing(path, max(0, offset))
+    except (ValueError, OSError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/media/thumb")
+def media_thumb(path: str, _: UserRecord = Depends(get_current_user)) -> FileResponse:
+    try:
+        out = media.thumbnail(path)
+    except (ValueError, OSError, subprocess.SubprocessError) as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return FileResponse(out, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
+
+
+@app.get("/api/media/file")
+def media_file(path: str, _: UserRecord = Depends(get_current_user)) -> FileResponse:
+    """The original file (used to preview a picked video)."""
+    try:
+        src = media.resolve(path)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not src.is_file() or media.kind_of(src) is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    return FileResponse(src)
+
+
+def _media_source(media_path: str, allowed: set[str]) -> Path:
+    """A picked server-folder file, validated."""
+    try:
+        src = media.resolve(media_path)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not src.is_file() or src.suffix.lower() not in allowed:
+        raise HTTPException(status_code=400, detail="That file isn't a supported photo or video.")
+    return src
 
 
 @app.get("/api/scenes", response_model=list[SceneRecord])
@@ -671,7 +713,8 @@ def _settings_params(
 
 @app.post("/api/scenes/generate", response_model=SceneRecord)
 async def generate_scene(
-    file: UploadFile = File(...),
+    file: UploadFile | None = File(default=None),
+    media_path: str = Form(default=""),
     backend: str = Form(default=""),
     name: str = Form(default=""),
     prompt: str = Form(default=""),
@@ -688,26 +731,36 @@ async def generate_scene(
 ) -> SceneRecord:
     chosen_backend_id = _resolve_backend(backend)
 
-    original_name = file.filename or "image.png"
-    ext = Path(original_name).suffix.lower()
-    if ext not in IMAGE_EXTS:
-        raise HTTPException(
-            status_code=400,
-            detail="Unsupported image format. Please upload PNG, JPG, or WEBP.",
-        )
+    if media_path:
+        src = _media_source(media_path, IMAGE_EXTS)
+        original_name = src.name
+        ext = src.suffix.lower()
+        scene_id = uuid.uuid4().hex[:12]
+        image_path = storage.scene_dir(scene_id) / f"input{ext}"
+        await asyncio.to_thread(shutil.copyfile, src, image_path)
+    else:
+        if file is None:
+            raise HTTPException(status_code=400, detail="Send a photo or pick one from the server folder.")
+        original_name = file.filename or "image.png"
+        ext = Path(original_name).suffix.lower()
+        if ext not in IMAGE_EXTS:
+            raise HTTPException(
+                status_code=400,
+                detail="Unsupported image format. Please upload PNG, JPG, or WEBP.",
+            )
 
-    max_bytes = settings.MAX_UPLOAD_MB * 1024 * 1024
-    content = await file.read(max_bytes + 1)
-    if len(content) > max_bytes:
-        raise HTTPException(
-            status_code=413,
-            detail=f"File exceeds maximum size of {settings.MAX_UPLOAD_MB} MB.",
-        )
+        max_bytes = settings.MAX_UPLOAD_MB * 1024 * 1024
+        content = await file.read(max_bytes + 1)
+        if len(content) > max_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail=f"File exceeds maximum size of {settings.MAX_UPLOAD_MB} MB.",
+            )
 
-    scene_id = uuid.uuid4().hex[:12]
-    scene_dir = storage.scene_dir(scene_id)
-    image_path = scene_dir / f"input{ext}"
-    image_path.write_bytes(content)
+        scene_id = uuid.uuid4().hex[:12]
+        scene_dir = storage.scene_dir(scene_id)
+        image_path = scene_dir / f"input{ext}"
+        image_path.write_bytes(content)
 
     params = _settings_params(
         seed, prompt, gpu_index, use_vlm, vlm_model, float_overlays,
@@ -787,7 +840,8 @@ def _queue_video_scene(
 
 @app.post("/api/scenes/generate-video", response_model=SceneRecord)
 async def generate_video_scene(
-    file: UploadFile = File(...),
+    file: UploadFile | None = File(default=None),
+    media_path: str = Form(default=""),
     name: str = Form(default=""),
     fps: int = Form(default=24),
     start_s: float = Form(default=0.0),
@@ -806,7 +860,10 @@ async def generate_video_scene(
     target_splats: int = Form(default=500_000),
     user: UserRecord = Depends(get_current_user),
 ) -> SceneRecord:
-    original_name = file.filename or "clip.mp4"
+    src = _media_source(media_path, VIDEO_EXTS) if media_path else None
+    if src is None and file is None:
+        raise HTTPException(status_code=400, detail="Send a video or pick one from the server folder.")
+    original_name = src.name if src is not None else (file.filename or "clip.mp4")  # type: ignore[union-attr]
     ext = Path(original_name).suffix.lower()
     if ext not in VIDEO_EXTS:
         raise HTTPException(status_code=400, detail="Unsupported video. Use MP4, MOV, WEBM or MKV.")
@@ -814,17 +871,21 @@ async def generate_video_scene(
     scene_id = uuid.uuid4().hex[:12]
     video_path = storage.scene_dir(scene_id) / f"source{ext}"
     try:
-        # Stream to disk in chunks rather than holding up to MAX_VIDEO_MB in memory
-        written = 0
-        with video_path.open("wb") as fh:
-            while chunk := await file.read(1024 * 1024):
-                written += len(chunk)
-                if written > max_bytes:
-                    raise HTTPException(
-                        status_code=413,
-                        detail=f"Video exceeds maximum size of {settings.MAX_VIDEO_MB} MB.",
-                    )
-                fh.write(chunk)
+        if src is not None:
+            # from the server's own media folder: no upload size limit applies
+            await asyncio.to_thread(shutil.copyfile, src, video_path)
+        else:
+            # Stream to disk in chunks rather than holding up to MAX_VIDEO_MB in memory
+            written = 0
+            with video_path.open("wb") as fh:
+                while chunk := await file.read(1024 * 1024):  # type: ignore[union-attr]
+                    written += len(chunk)
+                    if written > max_bytes:
+                        raise HTTPException(
+                            status_code=413,
+                            detail=f"Video exceeds maximum size of {settings.MAX_VIDEO_MB} MB.",
+                        )
+                    fh.write(chunk)
         params = _video_params(
             fps, start_s, duration_s, density, focal_35mm, gpu_index,
             video_mode, orbit_frames, iterations, train_res, subject_only,

@@ -119,9 +119,11 @@ function appendSettings(form: FormData, opts: SceneSettings): void {
 export const sceneLogUrl = (id: string) => `/api/scenes/${id}/log`;
 export const sceneDiagnosticsUrl = (id: string) => `/api/scenes/${id}/diagnostics.zip`;
 
-export async function generateScene(opts: SceneSettings & { file: File }): Promise<SceneRecord> {
+/** A photo/video from the server's media folder is sent as its path instead of uploaded. */
+export async function generateScene(opts: SceneSettings & { file: File; mediaPath?: string }): Promise<SceneRecord> {
   const form = new FormData();
-  form.append("file", opts.file);
+  if (opts.mediaPath) form.append("media_path", opts.mediaPath);
+  else form.append("file", opts.file);
   appendSettings(form, opts);
   const res = await fetch("/api/scenes/generate", { method: "POST", body: form });
   if (!res.ok) throw new Error(await parseError(res));
@@ -173,9 +175,10 @@ function appendVideoSettings(form: FormData, v: VideoSettings): void {
   }
 }
 
-export async function generateVideoScene(file: File, v: VideoSettings): Promise<SceneRecord> {
+export async function generateVideoScene(file: File, v: VideoSettings, mediaPath?: string): Promise<SceneRecord> {
   const form = new FormData();
-  form.append("file", file);
+  if (mediaPath) form.append("media_path", mediaPath);
+  else form.append("file", file);
   appendVideoSettings(form, v);
   const res = await fetch("/api/scenes/generate-video", { method: "POST", body: form });
   if (!res.ok) throw new Error(await parseError(res));
@@ -267,3 +270,20 @@ export async function revertSplatEdits(sceneId: string): Promise<SceneRecord> {
   if (!res.ok) throw new Error(await parseError(res));
   return res.json();
 }
+
+export interface MediaListing {
+  path: string;
+  dirs: string[];
+  files: { name: string; kind: "image" | "video"; size: number; mtime: number }[];
+  total_files: number;
+  offset: number;
+}
+
+export async function listMedia(path: string, offset = 0): Promise<MediaListing> {
+  const res = await fetch(`/api/media/list?path=${encodeURIComponent(path)}&offset=${offset}`);
+  if (!res.ok) throw new Error(await parseError(res));
+  return res.json();
+}
+
+export const mediaThumbUrl = (path: string) => `/api/media/thumb?path=${encodeURIComponent(path)}`;
+export const mediaFileUrl = (path: string) => `/api/media/file?path=${encodeURIComponent(path)}`;

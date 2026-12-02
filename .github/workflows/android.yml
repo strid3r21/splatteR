@@ -1,0 +1,65 @@
+name: Android app
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "android/**"
+      - ".github/workflows/android.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.SPLATTER_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "SPLATTER_KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+          else
+            echo "::warning::No SPLATTER_KEYSTORE_B64 secret: building a debug-signed APK as an artifact only (not published)"
+          fi
+
+      - name: Build APK
+        working-directory: android
+        env:
+          SPLATTER_KEYSTORE_PASSWORD: ${{ secrets.SPLATTER_KEYSTORE_PASSWORD }}
+          SPLATTER_KEY_ALIAS: splatter
+          SPLATTER_KEY_PASSWORD: ${{ secrets.SPLATTER_KEYSTORE_PASSWORD }}
+          SPLATTER_VERSION_CODE: ${{ github.run_number }}
+          SPLATTER_VERSION_NAME: 1.${{ github.run_number }}
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon --console=plain
+          cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/splatteR.apk"
+
+      - name: Keep the APK as a build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: splatteR-apk
+          path: ${{ runner.temp }}/splatteR.apk
+
+      # Only release-signed builds are published, so installed copies can update in place
+      - name: Publish to the "android" release
+        if: env.SPLATTER_KEYSTORE_FILE != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view android >/dev/null 2>&1 || gh release create android --title "splatteR Android app" \
+            --notes "Latest Android app build. Install splatteR.apk on your phone, then enter your splatteR server address." --latest=false
+          gh release upload android "$RUNNER_TEMP/splatteR.apk" --clobber

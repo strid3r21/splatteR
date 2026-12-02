@@ -50,6 +50,7 @@ class SystemInfo(BaseModel):
     gpus: list[GpuInfo]
     backends: list[BackendInfo]
     vlm: VlmStatus = Field(default_factory=VlmStatus)
+    media_folder: bool = False  # a media folder is mounted for "Server folder" picking
 
 
 class SceneRecord(BaseModel):

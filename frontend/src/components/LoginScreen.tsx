@@ -82,6 +82,16 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onSuccess }) => {
             </>
           )}
         </button>
+        {(window as any).SplatterApp && (
+          <button
+            type="button"
+            className="text-link"
+            style={{ marginTop: 12, background: "none", border: "none", cursor: "pointer" }}
+            onClick={() => (window as any).SplatterApp.changeServer()}
+          >
+            Connected to {(window as any).SplatterApp.server()} · change server
+          </button>
+        )}
       </form>
     </div>
   );

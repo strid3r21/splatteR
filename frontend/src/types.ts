@@ -38,6 +38,8 @@ export interface SystemInfo {
   gpus: GpuInfo[];
   backends: BackendInfo[];
   vlm?: VlmStatus;
+  /** a media folder is mounted on the server (pick photos/videos without uploading) */
+  media_folder?: boolean;
 }
 
 export interface UserInfo {

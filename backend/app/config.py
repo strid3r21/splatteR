@@ -17,6 +17,9 @@ class Settings:
     DATA_DIR: Path = Path(os.getenv("SPLATTER_DATA_DIR", "/data")).resolve()
     CACHE_DIR: Path = Path(os.getenv("SPLATTER_CACHE_DIR", "/cache")).resolve()
 
+    # Optional read-only media folder (e.g. an Unraid share) to pick photos/videos from
+    MEDIA_DIR: Path = Path(os.getenv("SPLATTER_MEDIA_DIR", "/media")).resolve()
+
     # Optional static frontend build directory
     FRONTEND_DIST_DIR: Path = Path(
         os.getenv(

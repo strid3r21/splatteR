@@ -21,6 +21,8 @@ services:
     volumes:
       - splatter_data:/data
       - splatter_cache:/cache
+      # Optional: a photo/video folder to pick from without uploading (read-only)
+      # - /path/to/photos:/media:ro
     deploy:
       resources:
         reservations:

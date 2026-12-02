@@ -5,6 +5,7 @@ import {
   FileUp,
   LogOut,
   Activity,
+  Server,
   PanelLeftClose,
   PanelLeftOpen,
   Shield,
@@ -212,13 +213,13 @@ export const App: React.FC = () => {
     const file = opts.file;
     if (opts.isVideo) {
       await submitScene(
-        () => generateVideoScene(file, { ...opts.video, name: opts.name, gpuIndex: opts.gpuIndex }),
+        () => generateVideoScene(file, { ...opts.video, name: opts.name, gpuIndex: opts.gpuIndex }, opts.mediaPath),
         "Failed to start 3D video generation."
       );
       return;
     }
     await submitScene(
-      () => generateScene({ ...settingsFrom(opts), file }),
+      () => generateScene({ ...settingsFrom(opts), file, mediaPath: opts.mediaPath }),
       "Failed to start generation."
     );
   };
@@ -386,6 +387,17 @@ export const App: React.FC = () => {
             <span>Import .PLY</span>
           </button>
 
+          {(window as any).SplatterApp && (
+            <button
+              className="secondary-btn"
+              onClick={() => (window as any).SplatterApp.changeServer()}
+              title="Connect the app to a different splatteR server"
+            >
+              <Server size={14} />
+              <span>Server</span>
+            </button>
+          )}
+
           {user.role === "admin" && (
             <button
               className="secondary-btn"
@@ -433,6 +445,7 @@ export const App: React.FC = () => {
               retrySource={retrySource}
               onClearRetry={() => setRetrySource(null)}
               isSubmitting={isSubmitting}
+              mediaFolder={Boolean(system?.media_folder)}
             />
             <GalleryPanel
               scenes={scenes}

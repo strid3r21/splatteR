@@ -52,6 +52,26 @@ Open **http://localhost:7077**.
 
 ---
 
+## Android App
+
+`android/` is a small native app that shows your splatteR server's web app: viewer, gallery, editor, uploads, and the 3D video player. It adds the things a phone browser can't do against a plain-HTTP home server:
+
+- **Scan with camera** and photo picking open the phone's camera app. Recordings are capped at 30 s and also saved to *Movies/splatteR*; photos go to *Pictures/splatteR*. With an HTTPS server address, such as Tailscale, the in-page guided recorder works too.
+- **Downloads** of `.ply` files and logs go to *Downloads/splatteR*.
+- **Remembers your server and login.** Use **Server** in the top bar, or the link on the login screen, to switch servers.
+- **Server folder:** mount a photo/video share at `/media` (the *Media Folder* path in the Unraid template, read-only). **Pick from server folder** then lets you browse it with thumbnails and turn a photo or video into a splat without uploading it from the phone. This also works in a desktop browser.
+- **Network shares on the phone:** the normal file picker also shows SMB shares once a share-provider app is installed, such as *CIFS Documents Provider*.
+
+Get the APK from the [`android` release](https://github.com/strid3r21/splatteR/releases/tag/android). It is rebuilt by the *Android app* workflow when `android/` changes. Allow "install unknown apps" for your browser or file manager, install it, and enter your server address, for example `http://192.168.1.20:7077`.
+
+To build it locally, you need the Android SDK and JDK 17+:
+
+```bash
+cd android && ./gradlew assembleRelease   # app/build/outputs/apk/release/app-release.apk
+```
+
+Release signing reads `android/keystore.properties` (`storeFile`, `storePassword`, `keyAlias`, `keyPassword`, which is git-ignored) or the `SPLATTER_KEYSTORE_*` environment variables. The CI build uses the repo secrets `SPLATTER_KEYSTORE_B64` and `SPLATTER_KEYSTORE_PASSWORD`. Without them the APK is debug-signed, so it won't update over an installed release build.
+
 ## Unraid Deployment (Dual RTX 3090 — Auto-Updates via GHCR)
 
 Every push to `main` automatically builds and publishes updated Docker images to GitHub Container Registry:
