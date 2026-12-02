@@ -127,6 +127,34 @@ def _edge_splats(main: Splats, side: int) -> np.ndarray:
     return edge
 
 
+def _quat_to_mats(q: np.ndarray) -> np.ndarray:
+    q = q / np.maximum(np.linalg.norm(q, axis=-1, keepdims=True), 1e-12)
+    w, x, y, z = q[:, 0], q[:, 1], q[:, 2], q[:, 3]
+    return np.stack([
+        np.stack([1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)], -1),
+        np.stack([2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)], -1),
+        np.stack([2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)], -1),
+    ], axis=1)
+
+
+def rubber_sheet_splats(main: Splats, side: int, ratio: float = 3.0) -> np.ndarray:
+    """SHARP's "rubber sheet": splats at a depth edge stretched back along the camera ray.
+
+    They bridge foreground and background (the grey streaks behind heads when you look
+    around) and would hide whatever the parallax views fill in. Seen from the photo's own
+    camera they are edge-on, so dropping them barely changes the front view.
+    """
+    pix = _edge_splats(main, side)[: side * side]
+    edge_px = np.concatenate([pix, pix])  # both SHARP layers at depth-edge pixels
+    ray = main.means / np.maximum(np.linalg.norm(main.means, axis=-1, keepdims=True), 1e-9)
+    rot = _quat_to_mats(main.quats)  # columns = the splat's local axes
+    along = np.einsum("nij,ni->nj", rot, ray)  # ray component on each local axis
+    sigma_ray = np.sqrt(np.sum((main.scales * along) ** 2, axis=-1))
+    s_sorted = np.sort(main.scales, axis=-1)
+    stretched = (sigma_ray > ratio * s_sorted[:, 1]) & (sigma_ray > 0.5 * s_sorted[:, 2])
+    return edge_px & stretched
+
+
 class _Renderer:
     def __init__(self, splats: Splats, gpu_index: int) -> None:
         import torch
@@ -344,6 +372,11 @@ def run_extended_parallax(
             )
             parts.append(new)
 
+        if len(parts) > 1:
+            # Fill exists now: remove the stretched edge sheets that would hide it
+            sheet = rubber_sheet_splats(main, side)
+            parts[0] = main.subset(~sheet)
+            logger.info("Removed %d rubber-sheet splats at depth edges", int(sheet.sum()))
         merged = Splats.concat(parts)
         op = np.clip(merged.opacity, 1e-4, 1 - 1e-4)
         _write_gaussians_ply(
@@ -356,5 +389,5 @@ def run_extended_parallax(
         )
         logger.info(
             "Extended parallax splat: %d splats (%d from the photo, %d added)",
-            len(merged.means), len(main.means), len(merged.means) - len(main.means),
+            len(merged.means), len(parts[0].means), len(merged.means) - len(parts[0].means),
         )
