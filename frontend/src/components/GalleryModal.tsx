@@ -89,8 +89,19 @@ export const GalleryModal: React.FC<GalleryModalProps> = ({
     localStorage.setItem(STORAGE_KEY, JSON.stringify({ kind, method, status, favOnly, sort }));
   }, [kind, method, status, favOnly, sort]);
 
+  // Focus the search box once on open, and only with a mouse: on phones and Quest that
+  // would pop the keyboard up (and this effect re-runs on every parent render).
   useEffect(() => {
-    searchRef.current?.focus();
+    if (window.matchMedia?.("(pointer: fine)").matches && !window.matchMedia("(pointer: coarse)").matches) {
+      searchRef.current?.focus();
+    }
+  }, []);
+  // Tapping anything else (filters, sort, cards) puts the keyboard away
+  const dropSearchFocus = (e: React.PointerEvent) => {
+    if (e.target !== searchRef.current && document.activeElement === searchRef.current) searchRef.current?.blur();
+  };
+
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !renaming) onClose();
     };
@@ -200,7 +211,13 @@ export const GalleryModal: React.FC<GalleryModalProps> = ({
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-card gallery-modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Gallery">
+      <div
+        className="modal-card gallery-modal"
+        onClick={(e) => e.stopPropagation()}
+        onPointerDownCapture={dropSearchFocus}
+        role="dialog"
+        aria-label="Gallery"
+      >
         <div className="modal-header">
           <div className="modal-title">
             <Images size={16} className="accent-icon" />
@@ -223,6 +240,10 @@ export const GalleryModal: React.FC<GalleryModalProps> = ({
               placeholder="Search name, ID, method or prompt…"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+              }}
+              enterKeyHint="search"
             />
           </div>
           <div className="segmented gm-kind">

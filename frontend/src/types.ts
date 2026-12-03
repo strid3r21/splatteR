@@ -47,6 +47,8 @@ export interface UserInfo {
   role: "admin" | "user";
   created_at: string;
   scene_count: number;
+  /** app lock PIN set (phones / headsets ask for it) */
+  pin_enabled?: boolean;
 }
 
 export interface SceneRecord {

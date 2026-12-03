@@ -26,6 +26,8 @@ class UserRecord(BaseModel):
     role: Literal["admin", "user"] = "user"
     password_hash: str
     created_at: datetime
+    # app lock PIN (phones / headsets ask for it whenever the app comes back)
+    pin_hash: str | None = None
 
 
 class PublicUser(BaseModel):
@@ -33,6 +35,7 @@ class PublicUser(BaseModel):
     role: Literal["admin", "user"]
     created_at: datetime
     scene_count: int = 0
+    pin_enabled: bool = False
 
 
 def _hash_password(password: str, salt_hex: str | None = None) -> str:
@@ -180,9 +183,29 @@ class UserStore:
             if rec is None:
                 raise ValueError(f"User '{uname}' not found.")
             rec.password_hash = _hash_password(new_password)
+            rec.pin_hash = None  # a password reset is also the way out of a forgotten PIN
             users[uname] = rec
             self._write_users(users)
             return rec
+
+    def set_pin(self, username: str, pin: str | None) -> UserRecord:
+        """Set (4-8 digits) or remove (None) the user's app lock PIN."""
+        uname = username.strip().lower()
+        if pin is not None and not (pin.isdigit() and 4 <= len(pin) <= 8):
+            raise ValueError("The PIN must be 4 to 8 digits.")
+        with self._lock:
+            users = self._read_users()
+            rec = users.get(uname)
+            if rec is None:
+                raise ValueError(f"User '{uname}' not found.")
+            rec.pin_hash = _hash_password(pin) if pin is not None else None
+            users[uname] = rec
+            self._write_users(users)
+            return rec
+
+    def verify_pin(self, username: str, pin: str) -> bool:
+        rec = self.get_user(username)
+        return bool(rec and rec.pin_hash and _verify_password(pin, rec.pin_hash))
 
     def delete_user(self, username: str) -> bool:
         uname = username.strip().lower()

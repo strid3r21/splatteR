@@ -118,7 +118,7 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
   const [useVlm, setUseVlm] = useState(false);
   const [vlmModel, setVlmModel] = useState("");
   const [subjectOnly, setSubjectOnly] = useState(true);
-  const [extendedParallax, setExtendedParallax] = useState(false);
+  const [extendedParallax, setExtendedParallax] = useState(true);
   const [parallaxStrength, setParallaxStrength] = useState("standard");
   const [parallaxMethod, setParallaxMethod] = useState("flashworld");
   const [overlayMode, setOverlayMode] = useState("remove");
@@ -184,7 +184,7 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
 
   useEffect(() => {
     if (vlm?.configured) {
-      setUseVlm(true);
+      // the detector is opt-in (off until ticked)
       if (vlm.default_model && !vlmModel) {
         setVlmModel(vlm.default_model);
       }

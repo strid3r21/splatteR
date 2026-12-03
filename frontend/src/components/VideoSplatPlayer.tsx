@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Glasses, Loader2, Minus, Pause, Play, Plus, Repeat, RotateCcw, Video, Volume2, VolumeX, X } from "lucide-react";
+import { Glasses, Loader2, Pause, Play, Repeat, RotateCcw, Video, Volume2, VolumeX } from "lucide-react";
 import { addVideoAudio } from "../api";
 import type { SceneRecord } from "../types";
 import { SplatRenderer } from "../video/splatRenderer";
@@ -7,33 +7,6 @@ import { mul4, placementMatrix, requestVrSession, useVrSupport, vrPlacement, xrV
 import { VrHud } from "../vrHud";
 import { plyToSv16, SV16_LOG_SCALE_MAX, SV16_LOG_SCALE_MIN } from "../splatData";
 import { BudgetGovernor, isHeadset, isPhone, lodParams, lodProfile, preferredQuality, type ViewerQuality } from "../perf";
-import {
-  applyOffset,
-  enterCardboardScreen,
-  exitCardboardScreen,
-  HeadTracker,
-  headingOffset,
-  headTrackingAvailable,
-  poseFromView,
-  quatFromYawPitch,
-  stereoViews,
-  type ScenePose,
-} from "../cardboard";
-
-const CARDBOARD_FOV = (85 * Math.PI) / 180;
-const IPD_M = 0.064;
-
-interface CardboardState {
-  on: boolean;
-  tracker: HeadTracker | null;
-  offset: [number, number, number, number] | null;
-  pose: ScenePose | null;
-  ipdScale: number;
-  dragYaw: number;
-  dragPitch: number;
-  sensor: boolean;
-}
-
 interface Manifest {
   fps: number;
   frame_count: number;
@@ -128,10 +101,8 @@ function viewMatrix(o: OrbitState): Float32Array {
 interface PlayerProps {
   scene: SceneRecord;
   onClose?: () => void;
-  /** show the scene's photo splat (.ply) instead of its 3D video (used for Cardboard) */
+  /** show the scene's photo splat (.ply) instead of its 3D video (used for photo VR) */
   photo?: boolean;
-  /** open straight into Cardboard mode */
-  autoCardboard?: boolean;
   /** an immersive WebXR session to show this in as soon as it has loaded */
   xrSession?: any;
   /** scene up vector (photo splats; defaults to the scene's camera_up) */
@@ -149,16 +120,11 @@ const rotationY = (a: number) => {
 };
 
 export const VideoSplatPlayer: React.FC<PlayerProps> = ({
-  scene, onClose, photo = false, autoCardboard = false, xrSession: givenXrSession, up, quality,
+  scene, onClose, photo = false, xrSession: givenXrSession, up, quality,
 }) => {
   const qualityRef = useRef<ViewerQuality>(quality ?? preferredQuality());
   qualityRef.current = quality ?? qualityRef.current;
   const wrapRef = useRef<HTMLDivElement | null>(null);
-  const [cardboard, setCardboard] = useState(false);
-  const [cbUi, setCbUi] = useState(true);
-  const cbRef = useRef<CardboardState>({
-    on: false, tracker: null, offset: null, pose: null, ipdScale: 1, dragYaw: 0, dragPitch: 0, sensor: false,
-  });
   const upRef = useRef<[number, number, number]>(
     photo && up ? up : photo && scene.camera?.camera_up?.length === 3 ? (scene.camera.camera_up as [number, number, number]) : [0, -1, 0]
   );
@@ -441,31 +407,6 @@ export const VideoSplatPlayer: React.FC<PlayerProps> = ({
       const following = Boolean(followRef.current && cams);
       const view = following ? viewFromC2w(cams![shown]) : viewMatrix(orbitRef.current);
       currentViewRef.current = view;
-      const cb = cbRef.current;
-      if (cb.on && cb.pose) {
-        // Cardboard: both eyes side by side, steered by the phone's orientation
-        let head = cb.tracker?.get() ?? null;
-        if (head) {
-          if (!cb.offset) cb.offset = headingOffset(head);
-          head = applyOffset(cb.offset, head);
-          cb.sensor = true;
-          if (cb.dragYaw) head = applyOffset(quatFromYawPitch(cb.dragYaw, 0), head);
-        } else {
-          head = quatFromYawPitch(cb.dragYaw, cb.dragPitch);
-        }
-        const [w, h] = renderer.fitCanvas();
-        const ipd = IPD_M * cb.ipdScale * (photo ? 1 : 1);
-        const { views, center } = stereoViews(cb.pose, head, ipd, w, h, CARDBOARD_FOV);
-        viewDirtyRef.current = true; // the head keeps moving: keep re-sorting
-        // one eye's view, with room for head turns between sorts
-        lodView = { fx: views[0].fy, w: views[0].viewport[2], h, margin: 1.6 };
-        update(now, center);
-        syncAudioRef.current(now);
-        renderer.renderViews(null, views);
-        governor.frame(now);
-        raf = requestAnimationFrame(tick);
-        return;
-      }
       if (following && playRef.current.playing) viewDirtyRef.current = true; // camera moves with the video
       {
         const [w, h] = renderer.fitCanvas();
@@ -675,12 +616,6 @@ export const VideoSplatPlayer: React.FC<PlayerProps> = ({
 
     let cbStart: { x: number; y: number; moved: boolean } | null = null;
     const onDown = (e: PointerEvent) => {
-      if (cbRef.current.on) {
-        canvas.setPointerCapture(e.pointerId);
-        cbStart = { x: e.clientX, y: e.clientY, moved: false };
-        pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-        return;
-      }
       const cams = camsRef.current;
       if (followRef.current && cams) {
         // Take over from wherever the original camera is right now
@@ -702,14 +637,6 @@ export const VideoSplatPlayer: React.FC<PlayerProps> = ({
       const dx = e.clientX - prev.x;
       const dy = e.clientY - prev.y;
       pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-      if (cbRef.current.on) {
-        // drag turns you around (and looks up/down when there's no motion sensor)
-        const cb = cbRef.current;
-        if (cbStart && Math.hypot(e.clientX - cbStart.x, e.clientY - cbStart.y) > 10) cbStart.moved = true;
-        cb.dragYaw += dx * 0.005;
-        if (!cb.sensor) cb.dragPitch = Math.max(-1.4, Math.min(1.4, cb.dragPitch + dy * 0.005));
-        return;
-      }
       const o = orbitRef.current;
       if (pointers.size === 2) {
         const [a, b] = [...pointers.values()];
@@ -731,14 +658,11 @@ export const VideoSplatPlayer: React.FC<PlayerProps> = ({
       viewDirtyRef.current = true;
     };
     const onUp = (e: PointerEvent) => {
-      if (cbRef.current.on && cbStart && !cbStart.moved) setCbUi((v) => !v); // tap: show/hide buttons
-      cbStart = null;
       pointers.delete(e.pointerId);
       if (pointers.size < 2) pinchDist = 0;
     };
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
-      if (cbRef.current.on) return;
       const cams = camsRef.current;
       if (followRef.current && cams) {
         orbitRef.current = orbitFromC2w(cams[wantedFrameRef.current] ?? cams[0], orbitRef.current.dist);
@@ -790,6 +714,19 @@ export const VideoSplatPlayer: React.FC<PlayerProps> = ({
     p.loop = loop;
     setPlaying(true);
   };
+
+  // the app lock screen came up: pause (and so silence) the video
+  useEffect(() => {
+    const onLock = () => {
+      if (playRef.current.playing) {
+        playRef.current.playing = false;
+        setPlaying(false);
+      }
+      audioRef.current?.pause();
+    };
+    window.addEventListener("splatter-lock", onLock);
+    return () => window.removeEventListener("splatter-lock", onLock);
+  }, []);
 
   const seek = (f: number) => {
     const p = playRef.current;
@@ -890,64 +827,6 @@ export const VideoSplatPlayer: React.FC<PlayerProps> = ({
     });
   }, [givenXrSession, manifest]);
 
-  // ---------- Cardboard ----------
-  const enterCardboard = async () => {
-    const cb = cbRef.current;
-    if (cb.on) return;
-    const view = currentViewRef.current ?? viewMatrix(orbitRef.current);
-    const tracker = new HeadTracker();
-    await tracker.start(); // inside the tap: iOS asks for motion access here
-    if (wrapRef.current) await enterCardboardScreen(wrapRef.current);
-    Object.assign(cb, {
-      on: true, tracker, offset: null, pose: poseFromView(view, upRef.current), dragYaw: 0, dragPitch: 0, sensor: false,
-    });
-    setCardboard(true);
-    setCbUi(true);
-    window.setTimeout(() => setCbUi(false), 3500);
-  };
-
-  const exitCardboard = useCallback(async () => {
-    const cb = cbRef.current;
-    if (!cb.on) return;
-    cb.on = false;
-    cb.tracker?.stop();
-    cb.tracker = null;
-    setCardboard(false);
-    viewDirtyRef.current = true;
-    await exitCardboardScreen();
-    if (autoCardboard) onClose?.();
-  }, [autoCardboard, onClose]);
-
-  const recenter = () => {
-    const cb = cbRef.current;
-    cb.offset = null; // next sensor sample becomes "straight ahead"
-    cb.dragYaw = 0;
-    cb.dragPitch = 0;
-  };
-
-  // leaving the player always restores the screen
-  useEffect(
-    () => () => {
-      const cb = cbRef.current;
-      if (cb.on) {
-        cb.on = false;
-        cb.tracker?.stop();
-        void exitCardboardScreen();
-      }
-    },
-    []
-  );
-
-  // In the app the native side handles fullscreen + sensors, so no tap is needed
-  const autoStarted = useRef(false);
-  useEffect(() => {
-    if (autoCardboard && manifest && !autoStarted.current && (window as any).SplatterApp?.setCardboard) {
-      autoStarted.current = true;
-      void enterCardboard();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoCardboard, manifest]);
-
   const enterVr = async () => {
     try {
       const session = await requestVrSession(); // inside the click: a user gesture
@@ -966,57 +845,8 @@ export const VideoSplatPlayer: React.FC<PlayerProps> = ({
   const allLoaded = total > 0 && loaded >= total;
 
   return (
-    <div ref={wrapRef} className={`video-player ${cardboard ? "cardboard-on" : ""}`}>
-      {cardboard && <div className="cardboard-divider" />}
-      {cardboard && cbUi && (
-        <div className="cardboard-ui">
-          <button type="button" onClick={() => void exitCardboard()} title="Leave Cardboard">
-            <X size={18} />
-          </button>
-          <button type="button" onClick={recenter} title="Recenter: look straight ahead">
-            <RotateCcw size={18} />
-          </button>
-          <button
-            type="button"
-            onClick={() => (cbRef.current.ipdScale = Math.max(0.25, cbRef.current.ipdScale / 1.5))}
-            title="Less 3D depth"
-          >
-            <Minus size={18} />
-          </button>
-          <span>3D</span>
-          <button
-            type="button"
-            onClick={() => (cbRef.current.ipdScale = Math.min(8, cbRef.current.ipdScale * 1.5))}
-            title="More 3D depth"
-          >
-            <Plus size={18} />
-          </button>
-          {!photo && (
-            <button type="button" onClick={togglePlay} title={playing ? "Pause" : "Play"}>
-              {playing ? <Pause size={18} /> : <Play size={18} />}
-            </button>
-          )}
-          {!photo && audioName && (
-            <button type="button" onClick={toggleMute} title={muted ? "Sound on" : "Sound off"}>
-              {muted ? <VolumeX size={18} /> : <Volume2 size={18} />}
-            </button>
-          )}
-          {!headTrackingAvailable() && <small>No motion sensor here: drag to look around</small>}
-        </div>
-      )}
-      {autoCardboard && !cardboard && manifest && !(window as any).SplatterApp?.setCardboard && (
-        <div className="viewer-overlay-center">
-          <div className="empty-state-card">
-            <Glasses size={34} className="accent-icon" />
-            <h2>Cardboard VR</h2>
-            <p>Put the phone in a Cardboard-style viewer. Tap to start, then tap the screen any time for options.</p>
-            <button type="button" className="primary-btn" onClick={() => void enterCardboard()}>
-              Start Cardboard
-            </button>
-          </div>
-        </div>
-      )}
-      {onClose && !cardboard && (
+    <div ref={wrapRef} className="video-player">
+      {onClose && (
         <button className="hud-close video-close" onClick={onClose} title="Close this video (show nothing)">
           ×
         </button>
@@ -1046,7 +876,7 @@ export const VideoSplatPlayer: React.FC<PlayerProps> = ({
         </div>
       )}
 
-      {manifest && !cardboard && !photo && (
+      {manifest && !photo && (
         <div className="video-controls">
           <button type="button" className="icon-btn" onClick={togglePlay} title={playing ? "Pause" : "Play"}>
             {playing ? <Pause size={16} /> : <Play size={16} />}
@@ -1129,18 +959,9 @@ export const VideoSplatPlayer: React.FC<PlayerProps> = ({
           >
             <Glasses size={15} />
           </button>
-          <button
-            type="button"
-            className="icon-btn"
-            onClick={() => void enterCardboard()}
-            disabled={!allLoaded}
-            title="Cardboard VR: side-by-side view for a phone headset, steered by the phone's motion"
-          >
-            <span className="cb-label">CB</span>
-          </button>
         </div>
       )}
-      {!cardboard && !photo && <div className="video-hint">
+      {!photo && <div className="video-hint">
         {manifest?.static
           ? "Drag: look around (the scene is fused from every frame) · Right/Shift-drag: pan · Scroll: zoom"
           : "Drag: look around · Right/Shift-drag: pan · Scroll: zoom · Best within ~30° of the camera"}

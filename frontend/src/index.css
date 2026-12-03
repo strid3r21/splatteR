@@ -1761,10 +1761,16 @@ a.toolbar-btn {
 }
 
 .gm-grid {
-  flex: 1;
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  /* rows keep their natural height and the grid scrolls (auto rows shrank to fit) */
+  grid-auto-rows: max-content;
+  align-content: start;
   gap: 10px;
   padding: 2px;
 }
@@ -1795,6 +1801,7 @@ a.toolbar-btn {
 
 .gm-thumb {
   position: relative;
+  flex: none;
   aspect-ratio: 16 / 10;
   background: var(--bg-3);
   display: flex;
@@ -2515,70 +2522,6 @@ a.toolbar-btn {
   border: 1px solid var(--border-strong);
 }
 
-/* ---------- Cardboard VR ---------- */
-.cardboard-on {
-  position: fixed;
-  inset: 0;
-  z-index: 2000;
-  background: #000;
-}
-.cardboard-on .video-canvas {
-  width: 100%;
-  height: 100%;
-}
-.cardboard-divider {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 50%;
-  width: 2px;
-  margin-left: -1px;
-  background: rgba(255, 255, 255, 0.25);
-  pointer-events: none;
-  z-index: 3;
-}
-.cardboard-ui {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  z-index: 4;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  justify-content: center;
-  max-width: 90%;
-  background: rgba(16, 20, 29, 0.88);
-  border: 1px solid var(--border-strong);
-  border-radius: 14px;
-  padding: 10px 12px;
-  color: var(--text-1);
-  font-size: 13px;
-}
-.cardboard-ui button {
-  width: 44px;
-  height: 44px;
-  border-radius: 50%;
-  border: 1px solid var(--border-strong);
-  background: var(--bg-3);
-  color: var(--text-0);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-}
-.cardboard-ui small {
-  flex-basis: 100%;
-  text-align: center;
-  color: var(--warn);
-}
-.cb-label {
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.5px;
-}
-
 /* Fast (level-of-detail) viewer */
 .fast-splat-mount {
   position: absolute;
@@ -2590,4 +2533,126 @@ a.toolbar-btn {
   height: 100%;
   display: block;
   touch-action: none;
+}
+
+/* ---------- App lock (PIN) ---------- */
+.app-locked {
+  visibility: hidden;
+}
+
+.lock-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 5000;
+  background: var(--bg-0, #090b10);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  overflow-y: auto;
+}
+
+.lock-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  width: min(340px, 100%);
+}
+
+.lock-card h2 {
+  margin: 6px 0 0;
+  font-size: 20px;
+}
+
+.lock-user {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 13px;
+}
+
+.lock-dots {
+  display: flex;
+  gap: 12px;
+  margin: 14px 0 4px;
+}
+
+.lock-dots span {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid var(--border-strong);
+}
+
+.lock-dots span.on {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.lock-dots.shake {
+  animation: lock-shake 0.3s;
+}
+
+@keyframes lock-shake {
+  25% { transform: translateX(-8px); }
+  75% { transform: translateX(8px); }
+}
+
+.lock-error {
+  min-height: 22px;
+  color: #fca5a5;
+  font-size: 13px;
+  text-align: center;
+}
+
+.lock-pad {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  width: 100%;
+  margin-top: 4px;
+}
+
+.lock-pad button {
+  height: 64px;
+  border-radius: 16px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-2);
+  color: var(--text-0);
+  font-size: 24px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  touch-action: manipulation;
+  user-select: none;
+}
+
+.lock-pad button:active {
+  background: var(--bg-3);
+}
+
+.lock-pad .lock-aux {
+  font-size: 16px;
+  color: var(--text-1, #9aa4b2);
+}
+
+.lock-pad .lock-go:not(:disabled) {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #06121c;
+}
+
+.lock-pad button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.lock-signout {
+  margin-top: 14px;
+  background: none;
+  border: none;
+  cursor: pointer;
+  font-size: 12.5px;
 }

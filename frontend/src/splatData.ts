@@ -105,7 +105,7 @@ export const SV16_LOG_SCALE_MIN = -10;
 export const SV16_LOG_SCALE_MAX = 3;
 const SH_C0 = 0.28209479177387814;
 
-/** A whole .ply splat as one SV16 frame for the WebGL2 splat renderer (Cardboard view). */
+/** A whole .ply splat as one SV16 frame for the WebGL2 splat renderer (fast viewer, VR). */
 export function plyToSv16(buffer: ArrayBuffer): { sv16: ArrayBuffer; count: number } {
   const { count: n0, offset, stride, at } = plyLayout(buffer);
   const dv = new DataView(buffer);

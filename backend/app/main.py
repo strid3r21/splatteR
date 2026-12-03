@@ -379,6 +379,25 @@ class SetPasswordRequest(BaseModel):
     password: str
 
 
+class SetPinRequest(BaseModel):
+    password: str
+    pin: str | None = None  # None removes the PIN
+
+
+class PinRequest(BaseModel):
+    pin: str
+
+
+def _public_user(user: UserRecord, scene_count: int | None = None) -> PublicUser:
+    return PublicUser(
+        username=user.username,
+        role=user.role,
+        created_at=user.created_at,
+        scene_count=len(storage.list_all(owner=user.username)) if scene_count is None else scene_count,
+        pin_enabled=bool(user.pin_hash),
+    )
+
+
 def get_current_user(request: Request) -> UserRecord:
     token = request.cookies.get(COOKIE_NAME)
     user = user_store.verify_session_token(token)
@@ -448,12 +467,7 @@ def login(body: LoginRequest, request: Request, response: Response) -> PublicUse
         httponly=True,
         samesite="lax",
     )
-    return PublicUser(
-        username=user.username,
-        role=user.role,
-        created_at=user.created_at,
-        scene_count=len(storage.list_all(owner=user.username)),
-    )
+    return _public_user(user)
 
 
 @app.post("/api/auth/logout")
@@ -464,11 +478,56 @@ def logout(response: Response) -> JSONResponse:
 
 @app.get("/api/auth/me", response_model=PublicUser)
 def auth_me(user: UserRecord = Depends(get_current_user)) -> PublicUser:
-    return PublicUser(
-        username=user.username,
-        role=user.role,
-        created_at=user.created_at,
-        scene_count=len(storage.list_all(owner=user.username)),
+    return _public_user(user)
+
+
+@app.put("/api/auth/pin", response_model=PublicUser)
+def auth_set_pin(body: SetPinRequest, request: Request, user: UserRecord = Depends(get_current_user)) -> PublicUser:
+    """Set, change or remove your app lock PIN (your password confirms it)."""
+    key = ("pin-set:" + (request.client.host if request.client else "?"), user.username)
+    wait_s = _login_lockout_remaining(key)
+    if wait_s > 0:
+        raise HTTPException(status_code=429, detail=f"Too many wrong passwords. Try again in {wait_s}s.")
+    if user_store.authenticate(user.username, body.password) is None:
+        with _login_lock:
+            _login_failures.setdefault(key, []).append(time.time())
+        raise HTTPException(status_code=403, detail="Wrong password")
+    with _login_lock:
+        _login_failures.pop(key, None)
+    try:
+        rec = user_store.set_pin(user.username, body.pin)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return _public_user(rec)
+
+
+_PIN_MAX_FAILURES = 5
+_pin_failures: dict[str, int] = {}
+
+
+@app.post("/api/auth/pin/verify")
+def auth_verify_pin(body: PinRequest, response: Response, user: UserRecord = Depends(get_current_user)) -> JSONResponse:
+    """Unlock the app. Too many wrong PINs sign you out (sign in again with your password)."""
+    if not user.pin_hash:
+        return JSONResponse({"ok": True})
+    if user_store.verify_pin(user.username, body.pin):
+        with _login_lock:
+            _pin_failures.pop(user.username, None)
+        return JSONResponse({"ok": True})
+    with _login_lock:
+        n = _pin_failures.get(user.username, 0) + 1
+        _pin_failures[user.username] = n
+    if n >= _PIN_MAX_FAILURES:
+        with _login_lock:
+            _pin_failures.pop(user.username, None)
+        out = JSONResponse(
+            {"detail": "Too many wrong PINs. Sign in again with your password."}, status_code=423
+        )
+        out.delete_cookie(key=COOKIE_NAME, samesite="lax")
+        return out
+    left = _PIN_MAX_FAILURES - n
+    return JSONResponse(
+        {"detail": f"Wrong PIN ({left} {'try' if left == 1 else 'tries'} left)"}, status_code=401
     )
 
 
@@ -479,12 +538,7 @@ def admin_list_users(_: UserRecord = Depends(require_admin)) -> list[PublicUser]
     for s in all_scenes:
         counts[s.owner] = counts.get(s.owner, 0) + 1
     return [
-        PublicUser(
-            username=u.username,
-            role=u.role,
-            created_at=u.created_at,
-            scene_count=counts.get(u.username, 0),
-        )
+        _public_user(u, counts.get(u.username, 0))
         for u in user_store.list_users()
     ]
 

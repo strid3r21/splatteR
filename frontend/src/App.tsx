@@ -3,6 +3,7 @@ import {
   Box,
   Cpu,
   FileUp,
+  Lock,
   LogOut,
   Activity,
   Server,
@@ -28,6 +29,8 @@ import {
 import { AdminUsersModal } from "./components/AdminUsersModal";
 import { GalleryPanel } from "./components/GalleryPanel";
 import { LoginScreen } from "./components/LoginScreen";
+import { LockScreen, PinSettingsModal } from "./components/AppLock";
+import { lockApplies, pauseMedia, watchForLeaving } from "./appLock";
 import { SplatViewer } from "./components/SplatViewer";
 import { SplatEditor } from "./components/SplatEditor";
 import { CompareViewer } from "./components/CompareViewer";
@@ -42,6 +45,9 @@ export const App: React.FC = () => {
   const [user, setUser] = useState<UserInfo | null>(null);
   const [showUsersModal, setShowUsersModal] = useState(false);
   const [showGallery, setShowGallery] = useState(false);
+  // App lock: hide everything until the user's PIN is entered (phones / headsets)
+  const [locked, setLocked] = useState(false);
+  const [showPinModal, setShowPinModal] = useState(false);
   // Draggable sidebar width (remembered per browser)
   const SIDEBAR_DEFAULT = 360;
   const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
@@ -101,8 +107,6 @@ export const App: React.FC = () => {
   const [retrySource, setRetrySource] = useState<SceneRecord | null>(null);
   // Scene open in the splat editor (erase / combine), if any
   const [editingId, setEditingId] = useState<string | null>(null);
-  // Photo splat open in phone Cardboard VR, if any
-  const [cardboardId, setCardboardId] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   // Phones: the sidebar becomes a slide-over drawer above the viewer
   const MOBILE_QUERY = "(max-width: 768px)";
@@ -124,6 +128,8 @@ export const App: React.FC = () => {
     void (async () => {
       try {
         const me = await fetchMe();
+        // a returning session starts locked; a fresh password sign-in doesn't
+        if (me?.pin_enabled && lockApplies()) setLocked(true);
         setUser(me);
       } catch {
         setUser(null);
@@ -132,6 +138,20 @@ export const App: React.FC = () => {
       }
     })();
   }, []);
+
+  const pinLock = Boolean(user?.pin_enabled && lockApplies());
+  useEffect(() => {
+    const app = (window as any).SplatterApp;
+    app?.setPrivate?.(pinLock);
+    if (!pinLock) {
+      setLocked(false);
+      return;
+    }
+    return watchForLeaving(() => {
+      pauseMedia();
+      setLocked(true);
+    });
+  }, [pinLock]);
 
   const loadWorkspace = useCallback(async () => {
     try {
@@ -309,7 +329,9 @@ export const App: React.FC = () => {
   const handleLogout = async () => {
     await logout();
     setUser(null);
+    setLocked(false);
     setShowUsersModal(false);
+    setShowPinModal(false);
   };
 
   if (!authChecked) {
@@ -321,7 +343,6 @@ export const App: React.FC = () => {
   }
 
   const selectedScene = scenes.find((s) => s.id === selectedSceneId) ?? null;
-  const cardboardScene = scenes.find((s) => s.id === cardboardId && s.status === "completed" && s.ply_url) ?? null;
   const editingScene = scenes.find((s) => s.id === editingId && s.status === "completed" && s.ply_url) ?? null;
   const comparePair = compareIds
     .map((id) => scenes.find((s) => s.id === id))
@@ -341,7 +362,11 @@ export const App: React.FC = () => {
   };
 
   return (
-    <div className="app-root">
+    <>
+    {locked && (
+      <LockScreen username={user.username} onUnlock={() => setLocked(false)} onSignOut={() => void handleLogout()} />
+    )}
+    <div className={`app-root ${locked ? "app-locked" : ""}`} aria-hidden={locked || undefined}>
       <header className="topbar">
         <div className="topbar-left">
           <button
@@ -411,6 +436,15 @@ export const App: React.FC = () => {
             </button>
           )}
 
+          <button
+            className={`secondary-btn ${user.pin_enabled ? "active" : ""}`}
+            onClick={() => setShowPinModal(true)}
+            title="App lock: ask for a PIN on phones and Quest whenever splatteR is left"
+          >
+            <Lock size={14} />
+            <span>PIN</span>
+          </button>
+
           <div className="gpu-pill" title={`Signed in as ${user.username}`}>
             <UserIcon size={13} />
             <span>{user.username}</span>
@@ -458,7 +492,6 @@ export const App: React.FC = () => {
                 setSelectedSceneId(closing ? null : s.id);
                 if (compareScenes) setCompareIds([]); // picking a scene leaves compare view
                 setEditingId(null);
-                setCardboardId(null);
                 if (!closing) closeDrawerOnMobile();
               }}
               onDelete={(id) => void handleDelete(id)}
@@ -486,15 +519,7 @@ export const App: React.FC = () => {
         )}
 
         <main className="viewport-area">
-          {cardboardScene ? (
-            <VideoSplatPlayer
-              key={`cb:${cardboardScene.id}:${cardboardScene.ply_url}`}
-              scene={cardboardScene}
-              photo
-              autoCardboard
-              onClose={() => setCardboardId(null)}
-            />
-          ) : editingScene ? (
+          {editingScene ? (
             <SplatEditor
               key={`${editingScene.id}:${editingScene.ply_url}`}
               scene={editingScene}
@@ -506,7 +531,6 @@ export const App: React.FC = () => {
                 );
                 setSelectedSceneId(rec.id);
                 setEditingId(null);
-                setCardboardId(null);
               }}
             />
           ) : compareScenes ? (
@@ -521,7 +545,6 @@ export const App: React.FC = () => {
               onCancel={(id) => void handleCancel(id)}
               onRetry={handleStartRetry}
               onClose={() => setSelectedSceneId(null)}
-              onCardboard={(s) => setCardboardId(s.id)}
               onEdit={(s) => {
                 setEditingId(s.id);
                 closeDrawerOnMobile();
@@ -545,7 +568,6 @@ export const App: React.FC = () => {
             if (compareScenes) setCompareIds([]);
             setShowGallery(false);
             setEditingId(null);
-            setCardboardId(null);
             closeDrawerOnMobile();
           }}
           onToggleCompare={(s) => {
@@ -568,7 +590,12 @@ export const App: React.FC = () => {
           onClose={() => setShowUsersModal(false)}
         />
       )}
+
+      {showPinModal && (
+        <PinSettingsModal user={user} onClose={() => setShowPinModal(false)} onChanged={(u) => setUser(u)} />
+      )}
     </div>
+    </>
   );
 };
 

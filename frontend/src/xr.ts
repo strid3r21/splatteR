@@ -1,5 +1,6 @@
 // Shared WebXR helpers (Meta Quest Browser and other WebXR VR browsers).
 import { useEffect, useState } from "react";
+import { trackXrSession } from "./appLock";
 
 export type Vec3 = [number, number, number];
 
@@ -41,7 +42,9 @@ export function useVrSupport(): VrSupport {
 /** Must be called directly from a click/tap handler (browsers require a user gesture). */
 export async function requestVrSession(): Promise<any> {
   const xr = (navigator as any).xr;
-  return xr.requestSession("immersive-vr", { optionalFeatures: ["local-floor"] });
+  const session = await xr.requestSession("immersive-vr", { optionalFeatures: ["local-floor"] });
+  trackXrSession(session);
+  return session;
 }
 
 const normalize = (v: Vec3): Vec3 => {

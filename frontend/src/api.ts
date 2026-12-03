@@ -27,6 +27,29 @@ export async function login(username: string, password: string): Promise<UserInf
   return res.json();
 }
 
+/** Set or change (pin) or remove (null) the app lock PIN; the password confirms it. */
+export async function setPin(password: string, pin: string | null): Promise<UserInfo> {
+  const res = await fetch("/api/auth/pin", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ password, pin }),
+  });
+  if (!res.ok) throw new Error(await parseError(res));
+  return res.json();
+}
+
+/** "ok", or why not: "wrong" (with message) or "signed-out" (too many tries). */
+export async function verifyPin(pin: string): Promise<{ result: "ok" | "wrong" | "signed-out"; message?: string }> {
+  const res = await fetch("/api/auth/pin/verify", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ pin }),
+  });
+  if (res.ok) return { result: "ok" };
+  const message = await parseError(res);
+  return { result: res.status === 423 || res.status === 401 && /authenticated/i.test(message) ? "signed-out" : "wrong", message };
+}
+
 export async function logout(): Promise<void> {
   await fetch("/api/auth/logout", { method: "POST" });
 }
