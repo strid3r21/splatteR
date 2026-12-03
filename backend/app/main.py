@@ -79,7 +79,19 @@ async def add_coop_coep_headers(request: Request, call_next: Any) -> Any:
     # On plain HTTP LAN IPs, browsers ignore these and the frontend auto-falls back.
     response.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
     response.headers.setdefault("Cross-Origin-Embedder-Policy", "require-corp")
+    # Private app: ask search engines and other crawlers not to index, follow, cache or
+    # preview anything (every response, so it also covers images and splat files)
+    response.headers["X-Robots-Tag"] = "noindex, nofollow, noarchive, nosnippet, noimageindex"
     return response
+
+
+ROBOTS_TXT = "User-agent: *\nDisallow: /\n"
+
+
+@app.get("/robots.txt", include_in_schema=False)
+def robots_txt() -> Response:
+    """Tell every crawler to stay out of the whole site."""
+    return Response(ROBOTS_TXT, media_type="text/plain")
 
 
 def detect_gpus() -> tuple[bool, list[GpuInfo]]:
