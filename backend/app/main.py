@@ -25,7 +25,7 @@ from .auth import COOKIE_NAME, SESSION_TTL_SECONDS, PublicUser, UserRecord, User
 from .backends import BACKENDS
 from .backends.base import JobCancelled
 from .joblog import JOB_LOG_NAME, capture_job_log
-from . import media, sysstats
+from . import media, sv16, sysstats
 from .backends.sharp_video_backend import MAX_DURATION_S, VIDEO_DIR_NAME
 from .config import settings
 from .models import GpuInfo, SceneRecord, SystemInfo, VlmStatus
@@ -1195,6 +1195,29 @@ def get_scene_ply(
         media_type="application/octet-stream",
         filename=f"{scene_id}.ply",
     )
+
+
+@app.get("/api/scenes/{scene_id}/rev/{rev}/splat.sv16")
+def get_scene_sv16_rev(
+    scene_id: str, rev: str, user: UserRecord = Depends(get_current_user)
+) -> FileResponse:
+    return get_scene_sv16(scene_id, user)
+
+
+@app.get("/api/scenes/{scene_id}/splat.sv16")
+def get_scene_sv16(
+    scene_id: str, user: UserRecord = Depends(get_current_user)
+) -> FileResponse:
+    """Compact copy of the splat for the lightweight phone viewer (built on first use)."""
+    _get_owned_scene(scene_id, user)
+    path = storage.get_ply_path(scene_id)
+    if path is None:
+        raise HTTPException(status_code=404, detail="Splat .ply file not found")
+    try:
+        out = sv16.cached_sv16(path)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return FileResponse(out, media_type="application/octet-stream")
 
 
 class SceneUpdate(BaseModel):

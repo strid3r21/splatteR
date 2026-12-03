@@ -21,6 +21,7 @@ uniform float u_lsrange;
 
 in vec2 a_corner;
 in uint a_index;
+in float a_size; // level-of-detail enlargement (1 = as stored)
 
 out vec4 v_color;
 out vec2 v_pos;
@@ -39,7 +40,7 @@ void main() {
     return;
   }
 
-  vec3 s = exp(vec3(float((t.y >> 16u) & 0xFFu), float(t.y >> 24u), float(t.z & 0xFFu)) / 255.0 * u_lsrange + u_lsmin);
+  vec3 s = exp(vec3(float((t.y >> 16u) & 0xFFu), float(t.y >> 24u), float(t.z & 0xFFu)) / 255.0 * u_lsrange + u_lsmin) * a_size;
   vec3 qv = vec3(i8((t.z >> 8u) & 0xFFu), i8((t.z >> 16u) & 0xFFu), i8(t.z >> 24u));
   vec4 q = normalize(vec4(sqrt(max(0.0, 1.0 - dot(qv, qv))), qv));
   float w = q.x, x = q.y, y = q.z, z = q.w;
@@ -137,6 +138,11 @@ export class SplatRenderer {
   private program: WebGLProgram;
   private tex: WebGLTexture;
   private indexBuf: WebGLBuffer;
+  private sizeBuf: WebGLBuffer;
+  private aSize: number;
+  private capacity: number;
+  /** cap on canvas pixels per CSS pixel (lower = faster on high-DPI phones) */
+  maxDpr = 2;
   private vao: WebGLVertexArrayObject;
   private staging: Uint32Array;
   private rows: number;
@@ -182,7 +188,17 @@ export class SplatRenderer {
     gl.enableVertexAttribArray(aIndex);
     gl.vertexAttribIPointer(aIndex, 1, gl.UNSIGNED_INT, 0, 0);
     gl.vertexAttribDivisor(aIndex, 1);
+
+    this.sizeBuf = gl.createBuffer()!;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.sizeBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, maxSplats * 4, gl.DYNAMIC_DRAW);
+    this.aSize = gl.getAttribLocation(program, "a_size");
+    gl.vertexAttribPointer(this.aSize, 1, gl.FLOAT, false, 0, 0);
+    gl.vertexAttribDivisor(this.aSize, 1);
+    gl.disableVertexAttribArray(this.aSize);
+    gl.vertexAttrib1f(this.aSize, 1);
     gl.bindVertexArray(null);
+    this.capacity = maxSplats;
 
     this.rows = Math.max(1, Math.ceil(maxSplats / TEX_WIDTH));
     this.staging = new Uint32Array(this.rows * TEX_WIDTH * 4);
@@ -193,27 +209,43 @@ export class SplatRenderer {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
   }
 
-  /** Upload a frame's splats together with the matching depth-sorted order. */
-  setFrame(buffer: ArrayBuffer, indices: Uint32Array): void {
+  /** Upload a frame's splats together with the splats to draw, depth-sorted
+   *  (all of them, or a level-of-detail subset with per-splat enlargement). */
+  setFrame(buffer: ArrayBuffer, indices: Uint32Array, sizes?: Float32Array | null): void {
     const gl = this.gl;
     const header = parseHeader(buffer);
-    const n = Math.min(header.count, this.rows * TEX_WIDTH, indices.length);
+    const n = Math.min(header.count, this.rows * TEX_WIDTH);
     const rows = Math.ceil(n / TEX_WIDTH);
     this.staging.set(new Uint32Array(buffer, 32, n * 4));
     gl.bindTexture(gl.TEXTURE_2D, this.tex);
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, TEX_WIDTH, rows, gl.RGBA_INTEGER, gl.UNSIGNED_INT, this.staging, 0);
+    this.header = header;
+    this.setOrder(indices, sizes);
+  }
+
+  /** New draw list for the frame already on the GPU (camera moved). */
+  setOrder(indices: Uint32Array, sizes?: Float32Array | null): void {
+    const gl = this.gl;
+    const total = this.header ? Math.min(this.header.count, this.capacity) : 0;
+    const n = Math.min(total, indices.length);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.indexBuf);
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, indices.subarray(0, n));
-    this.header = header;
+    gl.bindVertexArray(this.vao);
+    if (sizes) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.sizeBuf);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, sizes.subarray(0, n));
+      gl.enableVertexAttribArray(this.aSize);
+    } else {
+      gl.disableVertexAttribArray(this.aSize);
+      gl.vertexAttrib1f(this.aSize, 1);
+    }
+    gl.bindVertexArray(null);
     this.drawCount = n;
   }
 
-  /** Re-sorted order for the frame already on the GPU (camera moved). */
-  setOrder(indices: Uint32Array): void {
-    const gl = this.gl;
-    const n = Math.min(this.drawCount, indices.length);
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.indexBuf);
-    gl.bufferSubData(gl.ARRAY_BUFFER, 0, indices.subarray(0, n));
+  /** Splats drawn per view right now. */
+  get drawn(): number {
+    return this.drawCount;
   }
 
   get context(): WebGL2RenderingContext {
@@ -222,7 +254,7 @@ export class SplatRenderer {
 
   /** Match the canvas resolution to its on-screen size; returns [width, height]. */
   fitCanvas(): [number, number] {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = Math.min(window.devicePixelRatio || 1, this.maxDpr);
     const w = Math.max(1, Math.floor(this.canvas.clientWidth * dpr));
     const h = Math.max(1, Math.floor(this.canvas.clientHeight * dpr));
     if (this.canvas.width !== w || this.canvas.height !== h) {
@@ -291,6 +323,7 @@ export class SplatRenderer {
     const gl = this.gl;
     gl.deleteTexture(this.tex);
     gl.deleteBuffer(this.indexBuf);
+    gl.deleteBuffer(this.sizeBuf);
     gl.deleteVertexArray(this.vao);
     gl.deleteProgram(this.program);
   }

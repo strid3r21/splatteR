@@ -99,7 +99,7 @@ export function vrPlacement(cameraPos: Vec3, lookAt: Vec3, up: Vec3): VrPlacemen
 }
 
 /** Column-major 4x4 multiply: a * b. */
-function mul4(a: Float32Array | number[], b: Float32Array | number[]): Float32Array {
+export function mul4(a: Float32Array | number[], b: Float32Array | number[]): Float32Array {
   const out = new Float32Array(16);
   for (let c = 0; c < 4; c++) {
     for (let r = 0; r < 4; r++) {

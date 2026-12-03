@@ -2,8 +2,10 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Glasses, Loader2, Minus, Pause, Play, Plus, Repeat, RotateCcw, Video, X } from "lucide-react";
 import type { SceneRecord } from "../types";
 import { SplatRenderer } from "../video/splatRenderer";
-import { placementMatrix, requestVrSession, useVrSupport, vrPlacement, xrViewParams } from "../xr";
+import { mul4, placementMatrix, requestVrSession, useVrSupport, vrPlacement, xrViewParams } from "../xr";
+import { VrHud } from "../vrHud";
 import { plyToSv16, SV16_LOG_SCALE_MAX, SV16_LOG_SCALE_MIN } from "../splatData";
+import { BudgetGovernor, isPhone, lodParams, lodProfile } from "../perf";
 import {
   applyOffset,
   enterCardboardScreen,
@@ -127,9 +129,23 @@ interface PlayerProps {
   photo?: boolean;
   /** open straight into Cardboard mode */
   autoCardboard?: boolean;
+  /** an immersive WebXR session to show this in as soon as it has loaded */
+  xrSession?: any;
+  /** scene up vector (photo splats; defaults to the scene's camera_up) */
+  up?: [number, number, number];
 }
 
-export const VideoSplatPlayer: React.FC<PlayerProps> = ({ scene, onClose, photo = false, autoCardboard = false }) => {
+const IDENTITY = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+const translation = (x: number, y: number, z: number) =>
+  new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, z, 1]);
+const rotationY = (a: number) => {
+  const c = Math.cos(a), s = Math.sin(a);
+  return new Float32Array([c, 0, -s, 0, 0, 1, 0, 0, s, 0, c, 0, 0, 0, 0, 1]);
+};
+
+export const VideoSplatPlayer: React.FC<PlayerProps> = ({
+  scene, onClose, photo = false, autoCardboard = false, xrSession: givenXrSession, up,
+}) => {
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const [cardboard, setCardboard] = useState(false);
   const [cbUi, setCbUi] = useState(true);
@@ -137,7 +153,7 @@ export const VideoSplatPlayer: React.FC<PlayerProps> = ({ scene, onClose, photo 
     on: false, tracker: null, offset: null, pose: null, ipdScale: 1, dragYaw: 0, dragPitch: 0, sensor: false,
   });
   const upRef = useRef<[number, number, number]>(
-    photo && scene.camera?.camera_up?.length === 3 ? (scene.camera.camera_up as [number, number, number]) : [0, -1, 0]
+    photo && up ? up : photo && scene.camera?.camera_up?.length === 3 ? (scene.camera.camera_up as [number, number, number]) : [0, -1, 0]
   );
   const currentViewRef = useRef<Float32Array | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -167,6 +183,7 @@ export const VideoSplatPlayer: React.FC<PlayerProps> = ({ scene, onClose, photo 
   const [inVr, setInVr] = useState(false);
   const startXrRef = useRef<((session: any) => Promise<void>) | null>(null);
   const togglePlayRef = useRef<() => void>(() => {});
+  const seekRef = useRef<(f: number) => void>(() => {});
 
   // Load manifest + all frames (kept in memory for smooth looping playback)
   useEffect(() => {
@@ -180,11 +197,27 @@ export const VideoSplatPlayer: React.FC<PlayerProps> = ({ scene, onClose, photo 
     camsRef.current = null;
     void (async () => {
       try {
-        const res = await fetch(scene.ply_url!, { signal: abort.signal });
-        if (!res.ok) throw new Error(`Could not load the splat (${res.status})`);
-        const buf = await res.arrayBuffer();
-        setLoadedBytes(buf.byteLength);
-        const { sv16, count } = plyToSv16(buf);
+        // compact copy from the server; older servers: convert the .ply here
+        let sv16: ArrayBuffer | null = null;
+        let count = 0;
+        try {
+          const r = await fetch(scene.ply_url!.replace(/splat\.ply$/, "splat.sv16"), { signal: abort.signal });
+          if (r.ok) {
+            const b = await r.arrayBuffer();
+            if (b.byteLength >= 32 && String.fromCharCode(...new Uint8Array(b, 0, 4)) === "SV16") {
+              sv16 = b;
+              count = new DataView(b).getUint32(4, true);
+            }
+          }
+        } catch {
+          if (abort.signal.aborted) return;
+        }
+        if (!sv16) {
+          const res = await fetch(scene.ply_url!, { signal: abort.signal });
+          if (!res.ok) throw new Error(`Could not load the splat (${res.status})`);
+          ({ sv16, count } = plyToSv16(await res.arrayBuffer()));
+        }
+        setLoadedBytes(sv16.byteLength);
         framesRef.current = [sv16];
         const cam = scene.camera;
         const p = cam?.initial_position ?? [0, 0, 0];
@@ -303,20 +336,30 @@ export const VideoSplatPlayer: React.FC<PlayerProps> = ({ scene, onClose, photo 
     }
     const sorter = new Worker(new URL("../video/sortWorker.ts", import.meta.url), { type: "module" });
     const fovY = 2 * Math.atan((0.5 * manifest.height) / manifest.focal_px);
+    // Level of detail: phones thin out far-away splats to a budget; desktops only skip
+    // splats outside the view. `lodView` describes the view being sorted for.
+    const phone = isPhone();
+    const screenProfile = phone ? lodProfile() : { ...lodProfile(), minPx: 0 };
+    let profile = screenProfile;
+    renderer.maxDpr = profile.maxDpr;
+    let governor = new BudgetGovernor(profile);
+    const lsMin = manifest.log_scale_min;
+    const lsRange = manifest.log_scale_max - manifest.log_scale_min;
+    let lodView: { fx: number; w: number; h: number; margin: number } | null = null;
     let gpuFrame = -1; // frame whose data is on the GPU
     let workerFrame = -1; // frame whose positions the worker has cached
     let pending = false;
     let raf = 0;
 
-    sorter.onmessage = (e: MessageEvent<{ frame: number; indices: Uint32Array }>) => {
+    sorter.onmessage = (e: MessageEvent<{ frame: number; indices: Uint32Array; sizes: Float32Array | null }>) => {
       pending = false;
-      const { frame, indices } = e.data;
+      const { frame, indices, sizes } = e.data;
       if (frame === gpuFrame) {
-        renderer.setOrder(indices);
+        renderer.setOrder(indices, sizes);
       } else {
         const buf = getFrameRef.current(frame);
         if (buf) {
-          renderer.setFrame(buf, indices);
+          renderer.setFrame(buf, indices, sizes);
           gpuFrame = frame;
           setFrameIdxRef.current(frame);
         }
@@ -328,11 +371,15 @@ export const VideoSplatPlayer: React.FC<PlayerProps> = ({ scene, onClose, photo 
       const buf = getFrameRef.current(frame);
       if (!buf) return false;
       pending = true;
+      const lv = lodView;
+      const lod = lv
+        ? lodParams(profile, governor.budget, lv.fx, lv.fx, lv.w, lv.h, lv.margin, lsMin, lsRange)
+        : undefined;
       if (frame === workerFrame) {
-        sorter.postMessage({ frame, view });
+        sorter.postMessage({ frame, view, lod });
       } else {
         const count = new DataView(buf).getUint32(4, true);
-        sorter.postMessage({ frame, view, buffer: buf.slice(0, 32 + 16 * count) });
+        sorter.postMessage({ frame, view, lod, buffer: buf.slice(0, 32 + 16 * count) });
         workerFrame = frame;
       }
       return true;
@@ -393,46 +440,186 @@ export const VideoSplatPlayer: React.FC<PlayerProps> = ({ scene, onClose, photo 
         const ipd = IPD_M * cb.ipdScale * (photo ? 1 : 1);
         const { views, center } = stereoViews(cb.pose, head, ipd, w, h, CARDBOARD_FOV);
         viewDirtyRef.current = true; // the head keeps moving: keep re-sorting
+        // one eye's view, with room for head turns between sorts
+        lodView = { fx: views[0].fy, w: views[0].viewport[2], h, margin: 1.6 };
         update(now, center);
         renderer.renderViews(null, views);
+        governor.frame(now);
         raf = requestAnimationFrame(tick);
         return;
       }
       if (following && playRef.current.playing) viewDirtyRef.current = true; // camera moves with the video
+      {
+        const [w, h] = renderer.fitCanvas();
+        lodView = { fx: (0.5 * h) / Math.tan(0.5 * fovY), w, h, margin: 1.3 };
+      }
       update(now, view);
       renderer.render(view, fovY);
+      if (governor.frame(now)) viewDirtyRef.current = true;
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
 
-    // WebXR: stand at the original camera position (1:1 metric scale from SHARP)
+    // WebXR: video = stand at the original camera position (1:1 metric scale from SHARP);
+    // photo splat = at the scene's start camera, level, facing its look-at point.
     let xrSession: any = null;
-    const placement = placementMatrix(vrPlacement([0, 0, 0], [0, 0, 1], [0, -1, 0]));
+    const cam = scene.camera;
+    const basePlacement = photo
+      ? placementMatrix(
+          vrPlacement(
+            (cam?.initial_position ?? [0, 0, -0.5]) as V3,
+            (cam?.initial_look_at ?? [0, 0, 2.5]) as V3,
+            upRef.current
+          )
+        )
+      : placementMatrix(vrPlacement([0, 0, 0], [0, 0, 1], [0, -1, 0]));
     startXrRef.current = async (session: any) => {
       const gl = renderer.context;
       await (gl as any).makeXRCompatible();
       const XRLayer = (window as any).XRWebGLLayer;
       const layer = new XRLayer(session, gl);
+      // splats are fill-rate bound: render the lens edges (blurry anyway) at lower resolution
+      if ("fixedFoveation" in layer) layer.fixedFoveation = 1;
       session.updateRenderState({ baseLayer: layer });
       const space = await session.requestReferenceSpace("local");
       xrSession = session;
       cancelAnimationFrame(raf);
       setInVr(true);
+      profile = lodProfile("xr");
+      governor = new BudgetGovernor(profile);
+      let hud: VrHud | null = null;
+      try {
+        hud = new VrHud(gl);
+      } catch {
+        hud = null; // no panel, the controls still work
+      }
+
+      // Controllers (xr-standard mapping): trigger = select, 1 = grip, 4 = A/X, 5 = B/Y,
+      // axes 2/3 = thumbstick
+      let loco: Float32Array = IDENTITY; // walking / turning: reference space -> reference space
+      const prevButtons = new Map<any, boolean[]>();
+      let snapArmed = true;
+      let scrubAcc = 0;
+      let scrubbing = false;
+      let lastNow = 0;
+      const moveSpeed = Math.max(0.4, Math.min(2, (manifest.target_depth || 2) * 0.4)); // m/s
+      const fps = manifest.fps || 24;
+      const frames = manifest.frame_count;
+      const curFrame = () => (gpuFrame >= 0 ? gpuFrame : wantedFrameRef.current);
+      hud?.show(performance.now(), 8000);
+
+      const onSelect = () => {
+        const now = performance.now();
+        if (photo) {
+          if (hud?.visible) hud.hide();
+          else hud?.show(now, 5000);
+        } else {
+          togglePlayRef.current();
+          hud?.show(now, 2500);
+        }
+      };
+
       const onXrFrame = (now: number, frame: any) => {
         if (xrSession !== session) return;
         session.requestAnimationFrame(onXrFrame);
+        const dt = lastNow ? Math.min(0.1, (now - lastNow) / 1000) : 0;
+        lastNow = now;
         const pose = frame.getViewerPose(space);
         if (!pose) return;
+        const head: Float32Array = pose.transform.matrix;
+
+        // ---- controller input ----
+        let sx = 0;
+        let sy = 0;
+        for (const src of session.inputSources) {
+          const gp = src.gamepad;
+          if (!gp) continue;
+          const ax = gp.axes.length >= 4 ? [gp.axes[2], gp.axes[3]] : [gp.axes[0] ?? 0, gp.axes[1] ?? 0];
+          if (Math.abs(ax[0]) > Math.abs(sx)) sx = ax[0];
+          if (Math.abs(ax[1]) > Math.abs(sy)) sy = ax[1];
+          const pressed: boolean[] = Array.from(gp.buttons, (b: any) => Boolean(b.pressed));
+          const prev = prevButtons.get(src) ?? [];
+          prevButtons.set(src, pressed);
+          const edge = (i: number) => pressed[i] && !prev[i];
+          if (edge(5)) {
+            void session.end().catch(() => {});
+            return;
+          }
+          if (edge(4)) {
+            if (photo) loco = IDENTITY; // back to the start position
+            else togglePlayRef.current();
+            hud?.show(now, 2500);
+          }
+          if (edge(1) && hud) {
+            hud.pinned = !hud.pinned;
+            if (hud.pinned) hud.show(now, 500);
+            else hud.hide();
+          }
+        }
+        // stick forward/back: walk where you look (level)
+        if (Math.abs(sy) > 0.2) {
+          let fx = -head[8], fz = -head[10];
+          const l = Math.hypot(fx, fz) || 1;
+          fx /= l;
+          fz /= l;
+          const d = -sy * moveSpeed * dt;
+          loco = mul4(translation(-fx * d, 0, -fz * d), loco);
+        }
+        if (photo) {
+          // stick left/right: snap turn 30 degrees around the head
+          if (snapArmed && Math.abs(sx) > 0.7) {
+            snapArmed = false;
+            const hx = head[12], hy = head[13], hz = head[14];
+            const turn = mul4(translation(hx, hy, hz), mul4(rotationY(Math.sign(sx) * (Math.PI / 6)), translation(-hx, -hy, -hz)));
+            loco = mul4(turn, loco);
+          } else if (Math.abs(sx) < 0.3) {
+            snapArmed = true;
+          }
+        } else if (Math.abs(sx) > 0.25) {
+          // stick left/right: scrub (pauses), up to 2x speed at full tilt
+          if (playRef.current.playing) togglePlayRef.current();
+          const rate = Math.sign(sx) * Math.pow((Math.abs(sx) - 0.25) / 0.75, 1.5) * 2 * fps;
+          scrubAcc += rate * dt;
+          const steps = Math.trunc(scrubAcc);
+          if (steps) {
+            scrubAcc -= steps;
+            seekRef.current(Math.max(0, Math.min(frames - 1, curFrame() + steps)));
+          }
+          scrubbing = true;
+          hud?.show(now, 2500);
+        } else {
+          scrubAcc = 0;
+          scrubbing = false;
+        }
+        if (!photo && !playRef.current.playing) hud?.show(now, 400); // paused: keep the panel up
+
+        // ---- draw ----
+        const placement = loco === IDENTITY ? basePlacement : mul4(loco, basePlacement);
         const views = pose.views.map((v: any) => xrViewParams(v, layer.getViewport(v), placement));
         viewDirtyRef.current = true; // the head is always moving: keep re-sorting
+        // one eye's view with room for head turns between sorts
+        lodView = { fx: views[0].fx, w: views[0].viewport[2], h: views[0].viewport[3], margin: 1.5 };
         update(now, views[0].view);
         renderer.renderViews(layer.framebuffer, views);
+        governor.frame(now);
+        hud?.draw(now, dt, layer.framebuffer, pose.views, (v) => layer.getViewport(v), head, {
+          mode: photo ? "photo" : "video",
+          playing: playRef.current.playing,
+          frame: curFrame(),
+          frames,
+          fps,
+          status: scrubbing ? "Scrubbing" : undefined,
+        });
       };
       session.requestAnimationFrame(onXrFrame);
-      session.addEventListener("select", () => togglePlayRef.current());
+      session.addEventListener("select", onSelect);
       session.addEventListener("end", () => {
         if (xrSession !== session) return;
         xrSession = null;
+        hud?.dispose();
+        hud = null;
+        profile = screenProfile;
+        governor = new BudgetGovernor(profile);
         setInVr(false);
         viewDirtyRef.current = true;
         raf = requestAnimationFrame(tick);
@@ -591,6 +778,23 @@ export const VideoSplatPlayer: React.FC<PlayerProps> = ({ scene, onClose, photo 
     playRef.current.loop = loop;
   }, [loop]);
   togglePlayRef.current = togglePlay;
+  seekRef.current = seek;
+
+  // A session we were handed but can't fill (load failed): leave VR instead of a black void
+  useEffect(() => {
+    if (error && givenXrSession) void givenXrSession.end().catch(() => {});
+  }, [error, givenXrSession]);
+
+  // Show in a WebXR session the caller already started (photo splats from the main viewer)
+  const startedXr = useRef<any>(null);
+  useEffect(() => {
+    if (!givenXrSession || !manifest || startedXr.current === givenXrSession || !startXrRef.current) return;
+    startedXr.current = givenXrSession;
+    startXrRef.current(givenXrSession).catch((err: any) => {
+      setError(`Could not start VR: ${err?.message || err}`);
+      void givenXrSession.end().catch(() => {});
+    });
+  }, [givenXrSession, manifest]);
 
   // ---------- Cardboard ----------
   const enterCardboard = async () => {
@@ -723,7 +927,7 @@ export const VideoSplatPlayer: React.FC<PlayerProps> = ({ scene, onClose, photo 
       {!manifest && !error && (
         <div className="viewer-loading-pill">
           <Loader2 size={16} className="spin" />
-          <span>{photo ? "Loading splat for Cardboard..." : "Loading 3D video..."}</span>
+          <span>{photo ? "Loading splat..." : "Loading 3D video..."}</span>
         </div>
       )}
       {manifest && !allLoaded && !error && (
@@ -797,7 +1001,7 @@ export const VideoSplatPlayer: React.FC<PlayerProps> = ({ scene, onClose, photo 
             title={
               vr.supported
                 ? allLoaded
-                  ? "View in VR (trigger = play/pause)"
+                  ? "View in VR (trigger = play/pause, stick = scrub, B/Y = exit)"
                   : "VR is available once all frames have loaded"
                 : vr.reason || "VR unavailable"
             }

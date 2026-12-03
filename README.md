@@ -31,7 +31,12 @@ A Dockerized Web GUI for turning images into interactive **3D Gaussian Splats** 
 
 ## Viewing in VR (Meta Quest)
 
-Open splatteR in the **Meta Quest Browser** and press **VR** in the viewer toolbar (scenes) or the glasses button in the 3D video player. You start at the original camera position, at real-world scale for SHARP scenes and videos. In the video player the controller trigger plays/pauses.
+Open splatteR in the **Meta Quest Browser** and press **VR** in the viewer toolbar (scenes) or the glasses button in the 3D video player. You start at the original camera position, at real-world scale for SHARP scenes and videos. Both use splatteR's own WebXR renderer with level of detail tuned for the headset (the splat budget adapts to hold the frame rate).
+
+A panel in front of you lists the controls. It hides itself while a video plays; press any control to bring it back.
+- **3D video:** trigger or A/X plays/pauses, stick left/right scrubs (up to 2× speed), stick forward/back moves you.
+- **Splat scenes:** stick forward/back moves you, stick left/right snap-turns, A/X goes back to the start position.
+- **Everywhere:** grip keeps the panel up, B/Y exits VR.
 
 WebXR (and live camera scanning) only works on a **secure (HTTPS) origin**, so plain `http://<unraid-ip>:7077` won't offer VR. Easy options:
 - **Tailscale:** with the Tailscale plugin on Unraid, run `tailscale serve --bg --https=443 http://localhost:7077` and open `https://<server>.<tailnet>.ts.net` on the Quest (with Tailscale on the headset).
@@ -59,6 +64,7 @@ Open **http://localhost:7077**.
 - **Scan with camera** and photo picking open the phone's camera app. Recordings are capped at 30 s and also saved to *Movies/splatteR*; photos go to *Pictures/splatteR*. With an HTTPS server address, such as Tailscale, the in-page guided recorder works too.
 - **Downloads** of `.ply` files and logs go to *Downloads/splatteR*.
 - **Remembers your server and login.** Use **Server** in the top bar, or the link on the login screen, to switch servers.
+- **Fast viewer (phones):** splats open in a lightweight viewer with level of detail. Far-away splats are thinned out (the remaining ones are drawn bigger so surfaces stay covered) and come back as you zoom in. It also skips splats outside the view, renders at a capped pixel ratio, adjusts the splat budget to hold the frame rate, and loads a compact copy of the splat (about ¼ of the .ply). The **Fast / Full** toolbar button switches to the full-quality viewer, and the choice is remembered. Cardboard and 3D video use the same level of detail on phones.
 - **Server folder:** mount a photo/video share at `/media` (the *Media Folder* path in the Unraid template, read-only). **Pick from server folder** then lets you browse it with thumbnails and turn a photo or video into a splat without uploading it from the phone. This also works in a desktop browser.
 - **Network shares on the phone:** the normal file picker also shows SMB shares once a share-provider app is installed, such as *CIFS Documents Provider*.
 

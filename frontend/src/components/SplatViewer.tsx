@@ -16,10 +16,14 @@ import {
   Orbit,
   RotateCcw,
   Sparkles,
+  Zap,
 } from "lucide-react";
 import type { SceneRecord } from "../types";
-import { requestVrSession, useVrSupport, vrPlacement, type Vec3 } from "../xr";
+import { requestVrSession, useVrSupport, type Vec3 } from "../xr";
+import { VideoSplatPlayer } from "./VideoSplatPlayer";
 import { sceneDiagnosticsUrl, sceneLogUrl } from "../api";
+import { FastSplatView, type FastViewStats } from "./FastSplatView";
+import { fastViewerPreferred, isPhone, setFastViewerPreferred } from "../perf";
 
 interface SplatViewerProps {
   scene: SceneRecord | null;
@@ -70,6 +74,9 @@ export const SplatViewer: React.FC<SplatViewerProps> = ({ scene, onCancel, onRet
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [upAxisIdx, setUpAxisIdx] = useState<number>(0);
   const [resetNonce, setResetNonce] = useState<number>(0);
+  // Lightweight level-of-detail viewer (default on phones)
+  const [fast, setFast] = useState<boolean>(() => fastViewerPreferred());
+  const [fastStats, setFastStats] = useState<FastViewStats | null>(null);
   const vr = useVrSupport();
   // Active WebXR session: the viewer is rebuilt in VR mode while this is set
   const [vrSession, setVrSession] = useState<any>(null);
@@ -138,6 +145,13 @@ export const SplatViewer: React.FC<SplatViewerProps> = ({ scene, onCancel, onRet
       setViewerError(null);
       return;
     }
+    if (fast || vrSession) {
+      // FastSplatView draws this one; in VR the splat player does
+      void disposeViewer();
+      setViewerError(null);
+      if (vrSession) setLoading(false);
+      return;
+    }
 
     let cancelled = false;
     setLoading(true);
@@ -156,22 +170,19 @@ export const SplatViewer: React.FC<SplatViewerProps> = ({ scene, onCancel, onRet
         typeof window !== "undefined" && Boolean(window.crossOriginIsolated);
 
       try {
-        const inVr = Boolean(vrSession);
-        // In VR the headset owns the camera (+Y up, -Z forward), so instead of moving the
-        // camera we place the scene: head at the scene camera, facing its look-at point.
-        const placement = vrPlacement(initPos as Vec3, initLookAt as Vec3, upVec as Vec3);
         const viewer = new GaussianSplats3D.Viewer({
           rootElement: container,
-          cameraUp: inVr ? [0, 1, 0] : upVec,
-          initialCameraPosition: inVr ? [0, 0, 0] : initPos,
-          initialCameraLookAt: inVr ? [0, 0, -1] : initLookAt,
+          cameraUp: upVec,
+          initialCameraPosition: initPos,
+          initialCameraLookAt: initLookAt,
           sharedMemoryForWorkers: sharedMem,
           gpuAcceleratedSort: false,
           integerBasedSort: true,
-          useBuiltInControls: !inVr,
+          useBuiltInControls: true,
+          // phones: render at 1 pixel per CSS pixel (3x fewer pixels on high-DPI screens)
+          ignoreDevicePixelRatio: isPhone(),
           dynamicScene: false,
           selfDrivenMode: true,
-          ...(inVr ? { webXRMode: GaussianSplats3D.WebXRMode.VR } : {}),
         });
 
         if (cancelled) {
@@ -183,8 +194,7 @@ export const SplatViewer: React.FC<SplatViewerProps> = ({ scene, onCancel, onRet
         await viewer.addSplatScene(scene.ply_url!, {
           splatAlphaRemovalThreshold: 5,
           showLoadingUI: false,
-          progressiveLoad: !inVr,
-          ...(inVr ? { position: placement.position, rotation: placement.quaternion } : {}),
+          progressiveLoad: true,
           onProgress: (percent: number) => {
             if (!cancelled) setLoadProgress(Math.round(percent));
           },
@@ -195,10 +205,6 @@ export const SplatViewer: React.FC<SplatViewerProps> = ({ scene, onCancel, onRet
           return;
         }
 
-        if (inVr) {
-          viewer.renderer.xr.setReferenceSpaceType("local");
-          await viewer.renderer.xr.setSession(vrSession);
-        }
         viewer.start();
         if (viewer.controls) {
           if (scene.camera.max_distance) {
@@ -224,7 +230,24 @@ export const SplatViewer: React.FC<SplatViewerProps> = ({ scene, onCancel, onRet
       void disposeViewer();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scene?.id, scene?.status, scene?.ply_url, upAxisIdx, resetNonce, vrSession]);
+  }, [scene?.id, scene?.status, scene?.ply_url, upAxisIdx, resetNonce, vrSession, fast]);
+
+  const useFast = Boolean(fast && !vrSession && scene?.status === "completed" && scene?.ply_url);
+  useEffect(() => {
+    if (useFast) {
+      setLoading(true);
+      setLoadProgress(0);
+      setViewerError(null);
+    }
+    setFastStats(null);
+  }, [useFast, scene?.ply_url]);
+
+  const toggleFast = () => {
+    setFast((v) => {
+      setFastViewerPreferred(!v);
+      return !v;
+    });
+  };
 
   // Leaving the scene (or unmounting) ends any VR session
   useEffect(() => {
@@ -260,6 +283,9 @@ export const SplatViewer: React.FC<SplatViewerProps> = ({ scene, onCancel, onRet
     }
   };
 
+  const formatCount = (n: number) =>
+    n >= 1e6 ? `${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n);
+
   const formatBytes = (bytes?: number | null) => {
     if (!bytes) return "";
     if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -269,6 +295,39 @@ export const SplatViewer: React.FC<SplatViewerProps> = ({ scene, onCancel, onRet
   return (
     <div ref={wrapperRef} className="viewer-shell">
       <div ref={mountRef} className="viewer-canvas-mount" />
+      {vrSession && scene?.status === "completed" && scene.ply_url && (
+        // VR: the WebXR splat renderer (level of detail, controller movement, panel)
+        <div className="viewer-canvas-mount fast-splat-mount">
+          <VideoSplatPlayer
+            key={scene.ply_url}
+            scene={scene}
+            photo
+            xrSession={vrSession}
+            up={(UP_AXIS_PRESETS[upAxisIdx]?.up ?? scene.camera.camera_up ?? [0, -1, 0]) as Vec3}
+          />
+        </div>
+      )}
+      {useFast && scene?.ply_url && (
+        <div className="viewer-canvas-mount fast-splat-mount">
+          <FastSplatView
+            key={scene.ply_url}
+            plyUrl={scene.ply_url}
+            up={(UP_AXIS_PRESETS[upAxisIdx]?.up ?? scene.camera.camera_up ?? [0, -1, 0]) as Vec3}
+            initialPosition={(scene.camera.initial_position ?? [0, 0, -0.5]) as Vec3}
+            initialLookAt={(scene.camera.initial_look_at ?? [0, 0, 2.5]) as Vec3}
+            maxDistance={scene.camera.max_distance}
+            autoRotate={autoRotate}
+            resetNonce={resetNonce}
+            onProgress={setLoadProgress}
+            onReady={() => setLoading(false)}
+            onError={(msg) => {
+              setViewerError(msg);
+              setLoading(false);
+            }}
+            onStats={setFastStats}
+          />
+        </div>
+      )}
 
       {/* Empty State */}
       {!scene && (
@@ -407,6 +466,14 @@ export const SplatViewer: React.FC<SplatViewerProps> = ({ scene, onCancel, onRet
             <span className="hud-meta">{scene.duration_seconds}s</span>
           )}
           <span className="hud-meta" title="Scene ID">ID {scene.id}</span>
+          {useFast && fastStats && (
+            <span
+              className="hud-meta"
+              title="Fast viewer: splats drawn now / in the scene. Far-away splats are thinned out and come back as you zoom in."
+            >
+              {formatCount(fastStats.drawn)} / {formatCount(fastStats.total)} splats
+            </span>
+          )}
         </div>
       )}
 
@@ -457,6 +524,19 @@ export const SplatViewer: React.FC<SplatViewerProps> = ({ scene, onCancel, onRet
           >
             <Orbit size={15} />
             <span>Auto-Orbit</span>
+          </button>
+
+          <button
+            className={`toolbar-btn ${fast ? "active" : ""}`}
+            onClick={toggleFast}
+            title={
+              fast
+                ? "Fast viewer (level of detail, made for phones). Click for the full-quality viewer."
+                : "Full-quality viewer. Click for the fast viewer (level of detail, made for phones)."
+            }
+          >
+            <Zap size={15} />
+            <span>{fast ? "Fast" : "Full"}</span>
           </button>
 
           <button
