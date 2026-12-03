@@ -271,6 +271,13 @@ export async function revertSplatEdits(sceneId: string): Promise<SceneRecord> {
   return res.json();
 }
 
+/** Add the source clip's sound to an existing 3D video. Returns the audio file name. */
+export async function addVideoAudio(sceneId: string): Promise<string> {
+  const res = await fetch(`/api/scenes/${encodeURIComponent(sceneId)}/video-audio`, { method: "POST" });
+  if (!res.ok) throw new Error(await parseError(res));
+  return (await res.json()).audio;
+}
+
 export interface MediaListing {
   path: string;
   dirs: string[];

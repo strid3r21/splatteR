@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { NumberField } from "./NumberField";
 import {
   AlertCircle,
   Camera,
@@ -536,27 +537,18 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
               <div className="field-row">
                 <div className="field-group" style={{ flex: 1 }}>
                   <label htmlFor="orbit-start">Start (s)</label>
-                  <input
-                    id="orbit-start"
-                    type="number"
-                    min={0}
-                    step={0.1}
-                    value={videoStart}
-                    onChange={(e) => setVideoStart(Math.max(0, Number(e.target.value) || 0))}
-                  />
+                  <NumberField id="orbit-start" min={0} step={0.1} fallback={0} value={videoStart} onChange={setVideoStart} />
                 </div>
                 <div className="field-group" style={{ flex: 1 }}>
                   <label htmlFor="orbit-duration">Length (s, max {ORBIT_MAX_S})</label>
-                  <input
+                  <NumberField
                     id="orbit-duration"
-                    type="number"
                     min={1}
                     max={ORBIT_MAX_S}
                     step={0.5}
+                    fallback={1}
                     value={videoDuration}
-                    onChange={(e) =>
-                      setVideoDuration(Math.min(ORBIT_MAX_S, Math.max(1, Number(e.target.value) || 1)))
-                    }
+                    onChange={setVideoDuration}
                   />
                 </div>
               </div>
@@ -602,18 +594,14 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
             {videoDensity === "custom" && (
               <div className="field-group" style={{ flex: 1 }}>
                 <label htmlFor="video-splats">Splats / frame (k)</label>
-                <input
+                <NumberField
                   id="video-splats"
-                  type="number"
                   min={20}
                   max={Math.floor(MAX_SPLATS_PER_FRAME / 1000)}
                   step={10}
+                  fallback={20}
                   value={Math.round(targetSplats / 1000)}
-                  onChange={(e) =>
-                    setTargetSplats(
-                      Math.min(MAX_SPLATS_PER_FRAME, Math.max(20_000, (Number(e.target.value) || 0) * 1000))
-                    )
-                  }
+                  onChange={(k) => setTargetSplats(k * 1000)}
                 />
               </div>
             )}
@@ -621,39 +609,23 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
           <div className="field-row">
             <div className="field-group" style={{ flex: 1 }}>
               <label htmlFor="video-start">Start (s)</label>
-              <input
-                id="video-start"
-                type="number"
-                min={0}
-                step={0.1}
-                value={videoStart}
-                onChange={(e) => setVideoStart(Math.max(0, Number(e.target.value) || 0))}
-              />
+              <NumberField id="video-start" min={0} step={0.1} fallback={0} value={videoStart} onChange={setVideoStart} />
             </div>
             <div className="field-group" style={{ flex: 1 }}>
               <label htmlFor="video-duration">Length (s, max {MAX_VIDEO_S})</label>
-              <input
+              <NumberField
                 id="video-duration"
-                type="number"
                 min={0.5}
                 max={MAX_VIDEO_S}
                 step={0.5}
+                fallback={1}
                 value={videoDuration}
-                onChange={(e) =>
-                  setVideoDuration(Math.min(MAX_VIDEO_S, Math.max(0.5, Number(e.target.value) || 1)))
-                }
+                onChange={setVideoDuration}
               />
             </div>
             <div className="field-group" style={{ flex: 1 }}>
               <label htmlFor="video-focal">Lens (35mm eq.)</label>
-              <input
-                id="video-focal"
-                type="number"
-                min={10}
-                max={200}
-                value={videoFocal}
-                onChange={(e) => setVideoFocal(Number(e.target.value) || 28)}
-              />
+              <NumberField id="video-focal" min={10} max={200} fallback={28} value={videoFocal} onChange={setVideoFocal} />
             </div>
           </div>
           <div className="field-hint">

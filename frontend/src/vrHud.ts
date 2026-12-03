@@ -40,6 +40,8 @@ export interface HudContent {
   fps: number;
   /** extra line, e.g. "Scrubbing" */
   status?: string;
+  /** the video has sound: is it on? */
+  sound?: "on" | "off";
 }
 
 function compile(gl: WebGL2RenderingContext, type: number, src: string) {
@@ -136,7 +138,7 @@ export class VrHud {
   }
 
   private redraw(c: HudContent): void {
-    const key = `${c.mode}|${c.playing}|${c.frame}|${c.frames}|${c.status ?? ""}`;
+    const key = `${c.mode}|${c.playing}|${c.frame}|${c.frames}|${c.status ?? ""}|${c.sound ?? ""}`;
     if (key === this.key) return;
     this.key = key;
     const g = this.ctx;
@@ -181,7 +183,16 @@ export class VrHud {
       g.font = "32px system-ui, sans-serif";
       g.fillStyle = "rgba(255,255,255,0.85)";
       g.fillText("Trigger or A/X: play / pause    Stick ← →: scrub", 50, 170);
-      g.fillText("Stick ↑ ↓: move    Grip: keep this panel    B/Y: exit VR", 50, 230);
+      g.fillText(
+        c.sound ? "Stick ↑ ↓: move    Stick click: sound    Grip: keep panel    B/Y: exit" : "Stick ↑ ↓: move    Grip: keep this panel    B/Y: exit VR",
+        50,
+        230
+      );
+      if (c.sound) {
+        g.font = "600 30px system-ui, sans-serif";
+        g.fillStyle = c.sound === "on" ? "#7c9cff" : "rgba(255,255,255,0.6)";
+        g.fillText(c.sound === "on" ? "Sound on" : "Sound off", 790, 125);
+      }
     } else {
       g.font = "600 44px system-ui, sans-serif";
       g.fillText("Splat in VR", 50, 72);

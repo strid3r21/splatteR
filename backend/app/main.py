@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 import shutil
@@ -26,7 +27,7 @@ from .backends import BACKENDS
 from .backends.base import JobCancelled
 from .joblog import JOB_LOG_NAME, capture_job_log
 from . import media, sv16, sysstats
-from .backends.sharp_video_backend import MAX_DURATION_S, VIDEO_DIR_NAME
+from .backends.sharp_video_backend import AUDIO_NAME, MAX_DURATION_S, VIDEO_DIR_NAME, extract_audio
 from .config import settings
 from .models import GpuInfo, SceneRecord, SystemInfo, VlmStatus
 from .storage import SceneStorage
@@ -45,7 +46,7 @@ for _h in logging.getLogger().handlers:
 logger = logging.getLogger("splatter")
 sysstats.prime()
 SCENE_ID_RE = re.compile(r"[0-9a-f]{12}")
-VIDEO_FILE_RE = re.compile(r"manifest\.json|f\d{4}\.sv16|static\.sv16")
+VIDEO_FILE_RE = re.compile(r"manifest\.json|f\d{4}\.sv16|static\.sv16|audio\.m4a")
 VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".webm", ".mkv"}
 PARALLAX_STRENGTHS = {"subtle", "standard", "wide"}
 
@@ -1181,9 +1182,39 @@ def get_scene_video_file(
     path = storage.scene_dir(scene_id) / VIDEO_DIR_NAME / name
     if not path.exists():
         raise HTTPException(status_code=404, detail="Not found")
-    media = "application/json" if name.endswith(".json") else "application/octet-stream"
+    if name.endswith(".json"):
+        # the manifest changes when sound is added later: always revalidate
+        return FileResponse(path, media_type="application/json", headers={"Cache-Control": "no-cache"})
+    media = "audio/mp4" if name.endswith(".m4a") else "application/octet-stream"
     # Frames are immutable once written: let the browser cache them for re-plays
     return FileResponse(path, media_type=media, headers={"Cache-Control": "private, max-age=86400"})
+
+
+@app.post("/api/scenes/{scene_id}/video-audio")
+async def add_video_audio(scene_id: str, user: UserRecord = Depends(get_current_user)) -> JSONResponse:
+    """Add the source clip's sound to a 3D video made before audio was kept."""
+    record = _get_owned_scene(scene_id, user)
+    out_dir = storage.scene_dir(scene_id) / VIDEO_DIR_NAME
+    manifest_path = out_dir / "manifest.json"
+    if not manifest_path.exists():
+        raise HTTPException(status_code=404, detail="This scene has no 3D video.")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if manifest.get("audio") and (out_dir / manifest["audio"]).exists():
+        return JSONResponse({"audio": manifest["audio"]})
+    src = _source_video_path(scene_id)
+    if src is None:
+        raise HTTPException(status_code=404, detail="The original clip is no longer stored for this scene.")
+    fps = float(manifest.get("fps") or 24)
+    duration = float(manifest.get("frame_count") or 0) / fps
+    start = float((record.params or {}).get("start_s", 0.0))
+    ok = await asyncio.to_thread(extract_audio, src, start, duration, out_dir / AUDIO_NAME)
+    if not ok:
+        raise HTTPException(status_code=422, detail="This clip has no sound.")
+    manifest["audio"] = AUDIO_NAME
+    tmp = manifest_path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(manifest), encoding="utf-8")
+    tmp.replace(manifest_path)
+    return JSONResponse({"audio": AUDIO_NAME})
 
 
 @app.get("/api/scenes/{scene_id}/rev/{rev}/splat.ply")

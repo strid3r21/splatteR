@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Glasses, Loader2, Minus, Pause, Play, Plus, Repeat, RotateCcw, Video, X } from "lucide-react";
+import { Glasses, Loader2, Minus, Pause, Play, Plus, Repeat, RotateCcw, Video, Volume2, VolumeX, X } from "lucide-react";
+import { addVideoAudio } from "../api";
 import type { SceneRecord } from "../types";
 import { SplatRenderer } from "../video/splatRenderer";
 import { mul4, placementMatrix, requestVrSession, useVrSupport, vrPlacement, xrViewParams } from "../xr";
@@ -49,6 +50,8 @@ interface Manifest {
   static_count?: number;
   /** Per-frame original camera, row-major 4x4 OpenCV camera-to-world */
   cameras?: number[][];
+  /** the clip's sound for the same span (audio.m4a) */
+  audio?: string;
 }
 
 interface OrbitState {
@@ -188,6 +191,14 @@ export const VideoSplatPlayer: React.FC<PlayerProps> = ({
   const startXrRef = useRef<((session: any) => Promise<void>) | null>(null);
   const togglePlayRef = useRef<() => void>(() => {});
   const seekRef = useRef<(f: number) => void>(() => {});
+  // Sound: muted until the viewer unmutes; then follows the playback clock
+  const [audioName, setAudioName] = useState<string | null>(null);
+  const [muted, setMuted] = useState(true);
+  const mutedRef = useRef(true);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const audioPendingRef = useRef(false);
+  const [audioBusy, setAudioBusy] = useState(false);
+  const syncAudioRef = useRef<(now: number) => void>(() => {});
 
   // Load manifest + all frames (kept in memory for smooth looping playback)
   useEffect(() => {
@@ -275,6 +286,7 @@ export const VideoSplatPlayer: React.FC<PlayerProps> = ({
         orbitRef.current = { ...homeRef.current, target: [...homeRef.current.target] as V3 };
         viewDirtyRef.current = true;
         setManifest(man);
+        setAudioName(man.audio ?? null);
         let next = 0;
         let done = 0;
         let bytes = staticRef.current?.byteLength ?? 0;
@@ -448,6 +460,7 @@ export const VideoSplatPlayer: React.FC<PlayerProps> = ({
         // one eye's view, with room for head turns between sorts
         lodView = { fx: views[0].fy, w: views[0].viewport[2], h, margin: 1.6 };
         update(now, center);
+        syncAudioRef.current(now);
         renderer.renderViews(null, views);
         governor.frame(now);
         raf = requestAnimationFrame(tick);
@@ -459,6 +472,7 @@ export const VideoSplatPlayer: React.FC<PlayerProps> = ({
         lodView = { fx: (0.5 * h) / Math.tan(0.5 * fovY), w, h, margin: 1.3 };
       }
       update(now, view);
+      syncAudioRef.current(now);
       renderer.render(view, fovY);
       if (governor.frame(now)) viewDirtyRef.current = true;
       raf = requestAnimationFrame(tick);
@@ -555,6 +569,10 @@ export const VideoSplatPlayer: React.FC<PlayerProps> = ({
             else togglePlayRef.current();
             hud?.show(now, 2500);
           }
+          if (edge(3) && !photo && audioRef.current) {
+            toggleMuteRef.current(); // thumbstick click: sound on / off
+            hud?.show(now, 2500);
+          }
           if (edge(1) && hud) {
             hud.pinned = !hud.pinned;
             if (hud.pinned) hud.show(now, 500);
@@ -605,6 +623,7 @@ export const VideoSplatPlayer: React.FC<PlayerProps> = ({
         // one eye's view with room for head turns between sorts
         lodView = { fx: views[0].fx, w: views[0].viewport[2], h: views[0].viewport[3], margin: 1.5 };
         update(now, views[0].view);
+        syncAudioRef.current(now);
         renderer.renderViews(layer.framebuffer, views);
         governor.frame(now);
         hud?.draw(now, dt, layer.framebuffer, pose.views, (v) => layer.getViewport(v), head, {
@@ -614,6 +633,7 @@ export const VideoSplatPlayer: React.FC<PlayerProps> = ({
           frames,
           fps,
           status: scrubbing ? "Scrubbing" : undefined,
+          sound: audioRef.current ? (mutedRef.current ? "off" : "on") : undefined,
         });
       };
       session.requestAnimationFrame(onXrFrame);
@@ -785,6 +805,75 @@ export const VideoSplatPlayer: React.FC<PlayerProps> = ({
   togglePlayRef.current = togglePlay;
   seekRef.current = seek;
 
+  // ---------- sound ----------
+  useEffect(() => {
+    if (photo || !audioName || !scene.video_url) return;
+    const a = new Audio(scene.video_url.replace(/manifest\.json$/, "") + audioName);
+    a.preload = "auto";
+    audioRef.current = a;
+    return () => {
+      a.pause();
+      a.removeAttribute("src");
+      a.load();
+      audioRef.current = null;
+    };
+  }, [audioName, photo, scene.video_url]);
+
+  /** Called every frame: keep the sound on the playback clock (or silent). */
+  syncAudioRef.current = (now: number) => {
+    const a = audioRef.current;
+    if (!a || !manifest) return;
+    const p = playRef.current;
+    if (mutedRef.current || !p.playing) {
+      if (!a.paused) a.pause();
+      return;
+    }
+    const length = manifest.frame_count / (manifest.fps || 24);
+    let t = p.startFrame / (manifest.fps || 24) + (now - p.t0) / 1000;
+    t = p.loop ? ((t % length) + length) % length : Math.min(t, length);
+    if (a.paused) {
+      if (audioPendingRef.current) return;
+      audioPendingRef.current = true;
+      a.currentTime = t;
+      a.play()
+        .catch(() => {
+          // blocked (no user gesture yet): back to muted
+          mutedRef.current = true;
+          setMuted(true);
+        })
+        .finally(() => {
+          audioPendingRef.current = false;
+        });
+    } else if (Math.abs(a.currentTime - t) > 0.2) {
+      a.currentTime = t; // drifted, looped or scrubbed
+    }
+  };
+
+  const toggleMute = () => {
+    const a = audioRef.current;
+    if (!a) return;
+    const next = !mutedRef.current;
+    mutedRef.current = next;
+    setMuted(next);
+    if (!next && !playRef.current.playing) {
+      // inside the click: lets the browser play sound later without another tap
+      a.play().then(() => a.pause()).catch(() => {});
+    }
+  };
+  const toggleMuteRef = useRef(toggleMute);
+  toggleMuteRef.current = toggleMute;
+
+  const addSound = async () => {
+    setAudioBusy(true);
+    try {
+      setAudioName(await addVideoAudio(scene.id));
+    } catch (err: any) {
+      window.alert(err?.message || "Could not add the sound.");
+    } finally {
+      setAudioBusy(false);
+    }
+  };
+
   // A session we were handed but can't fill (load failed): leave VR instead of a black void
   useEffect(() => {
     if (error && givenXrSession) void givenXrSession.end().catch(() => {});
@@ -907,6 +996,11 @@ export const VideoSplatPlayer: React.FC<PlayerProps> = ({
               {playing ? <Pause size={18} /> : <Play size={18} />}
             </button>
           )}
+          {!photo && audioName && (
+            <button type="button" onClick={toggleMute} title={muted ? "Sound on" : "Sound off"}>
+              {muted ? <VolumeX size={18} /> : <Volume2 size={18} />}
+            </button>
+          )}
           {!headTrackingAvailable() && <small>No motion sensor here: drag to look around</small>}
         </div>
       )}
@@ -973,6 +1067,28 @@ export const VideoSplatPlayer: React.FC<PlayerProps> = ({
           <span className="video-time">
             {(frameIdx / fps).toFixed(1)}s / {(total / fps).toFixed(1)}s
           </span>
+          {audioName ? (
+            <button
+              type="button"
+              className={`icon-btn ${muted ? "" : "active"}`}
+              onClick={toggleMute}
+              title={muted ? "Sound is off: click to hear the clip" : "Sound on: click to mute"}
+            >
+              {muted ? <VolumeX size={15} /> : <Volume2 size={15} />}
+            </button>
+          ) : (
+            scene.backend === "sharp_video" && (
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => void addSound()}
+                disabled={audioBusy}
+                title="This 3D video was made without its sound: add it from the original clip"
+              >
+                {audioBusy ? <Loader2 size={15} className="spin" /> : <VolumeX size={15} />}
+              </button>
+            )
+          )}
           <button
             type="button"
             className={`icon-btn ${loop ? "active" : ""}`}

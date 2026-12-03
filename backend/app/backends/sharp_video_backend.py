@@ -30,6 +30,35 @@ MIN_CUSTOM_SPLATS = 20_000
 MAX_CUSTOM_SPLATS = 2 * SHARP_GRID * SHARP_GRID  # 1,179,648: every pixel, both layers
 
 
+AUDIO_NAME = "audio.m4a"
+
+
+def extract_audio(video_path: Path, start_s: float, duration_s: float, out_path: Path) -> bool:
+    """The clip's sound for the same span as the frames, as AAC. False if it has none."""
+    import subprocess
+
+    tmp = out_path.with_name(out_path.name + ".tmp.m4a")
+    try:
+        proc = subprocess.run(
+            [
+                "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+                "-ss", f"{start_s:.3f}", "-t", f"{duration_s:.3f}", "-i", str(video_path),
+                "-vn", "-map", "0:a:0?", "-ac", "2", "-c:a", "aac", "-b:a", "128k",
+                "-movflags", "+faststart", str(tmp),
+            ],
+            capture_output=True, text=True, timeout=300,
+        )
+        # no audio stream: ffmpeg writes nothing (or an empty file) thanks to "0:a:0?"
+        if proc.returncode != 0 or not tmp.exists() or tmp.stat().st_size < 1024:
+            tmp.unlink(missing_ok=True)
+            return False
+        tmp.replace(out_path)
+        return True
+    except (OSError, subprocess.SubprocessError):
+        tmp.unlink(missing_ok=True)
+        return False
+
+
 def stride_for_splats(target: int) -> float:
     """Grid stride that yields ~`target` splats per frame (before opacity filtering)."""
     target = max(MIN_CUSTOM_SPLATS, min(MAX_CUSTOM_SPLATS, int(target)))
@@ -204,6 +233,9 @@ class SharpVideoBackend(SplatBackend):
                     "shared_bbox": True,
                 })
                 moving_path.unlink(missing_ok=True)
+            # the clip's sound, same span as the frames (played muted until the viewer unmutes)
+            if extract_audio(video_path, start_s, len(frames) / fps, out_dir / AUDIO_NAME):
+                manifest["audio"] = AUDIO_NAME
             (out_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
             for name in ("frames.json", "first_frame.json"):
                 (out_dir / name).unlink(missing_ok=True)
