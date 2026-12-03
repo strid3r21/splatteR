@@ -23,7 +23,7 @@ import { requestVrSession, useVrSupport, type Vec3 } from "../xr";
 import { VideoSplatPlayer } from "./VideoSplatPlayer";
 import { sceneDiagnosticsUrl, sceneLogUrl } from "../api";
 import { FastSplatView, type FastViewStats } from "./FastSplatView";
-import { fastViewerPreferred, isPhone, setFastViewerPreferred } from "../perf";
+import { isPhone, preferredQuality, qualityOptions, setPreferredQuality, type ViewerQuality } from "../perf";
 
 interface SplatViewerProps {
   scene: SceneRecord | null;
@@ -75,7 +75,8 @@ export const SplatViewer: React.FC<SplatViewerProps> = ({ scene, onCancel, onRet
   const [upAxisIdx, setUpAxisIdx] = useState<number>(0);
   const [resetNonce, setResetNonce] = useState<number>(0);
   // Lightweight level-of-detail viewer (default on phones)
-  const [fast, setFast] = useState<boolean>(() => fastViewerPreferred());
+  const [quality, setQuality] = useState<ViewerQuality>(() => preferredQuality());
+  const fast = quality !== "full";
   const [fastStats, setFastStats] = useState<FastViewStats | null>(null);
   const vr = useVrSupport();
   // Active WebXR session: the viewer is rebuilt in VR mode while this is set
@@ -242,11 +243,11 @@ export const SplatViewer: React.FC<SplatViewerProps> = ({ scene, onCancel, onRet
     setFastStats(null);
   }, [useFast, scene?.ply_url]);
 
-  const toggleFast = () => {
-    setFast((v) => {
-      setFastViewerPreferred(!v);
-      return !v;
-    });
+  const cycleQuality = () => {
+    const opts = qualityOptions();
+    const next = opts[(opts.indexOf(quality) + 1) % opts.length];
+    setPreferredQuality(next);
+    setQuality(next);
   };
 
   // Leaving the scene (or unmounting) ends any VR session
@@ -303,6 +304,7 @@ export const SplatViewer: React.FC<SplatViewerProps> = ({ scene, onCancel, onRet
             scene={scene}
             photo
             xrSession={vrSession}
+            quality={quality}
             up={(UP_AXIS_PRESETS[upAxisIdx]?.up ?? scene.camera.camera_up ?? [0, -1, 0]) as Vec3}
           />
         </div>
@@ -317,6 +319,7 @@ export const SplatViewer: React.FC<SplatViewerProps> = ({ scene, onCancel, onRet
             initialLookAt={(scene.camera.initial_look_at ?? [0, 0, 2.5]) as Vec3}
             maxDistance={scene.camera.max_distance}
             autoRotate={autoRotate}
+            quality={quality}
             resetNonce={resetNonce}
             onProgress={setLoadProgress}
             onReady={() => setLoading(false)}
@@ -527,16 +530,18 @@ export const SplatViewer: React.FC<SplatViewerProps> = ({ scene, onCancel, onRet
           </button>
 
           <button
-            className={`toolbar-btn ${fast ? "active" : ""}`}
-            onClick={toggleFast}
+            className={`toolbar-btn ${quality !== "full" ? "active" : ""}`}
+            onClick={cycleQuality}
             title={
-              fast
-                ? "Fast viewer (level of detail, made for phones). Click for the full-quality viewer."
-                : "Full-quality viewer. Click for the fast viewer (level of detail, made for phones)."
+              {
+                fast: "Fast: far-away splats are thinned out to stay smooth (phones). Also used in VR.",
+                high: "High: every splat in view, drawn by splatteR's renderer. Also used in VR.",
+                full: "Full: the GaussianSplats3D viewer (desktop).",
+              }[quality] + " Click to switch."
             }
           >
             <Zap size={15} />
-            <span>{fast ? "Fast" : "Full"}</span>
+            <span>{{ fast: "Fast", high: "High", full: "Full" }[quality]}</span>
           </button>
 
           <button

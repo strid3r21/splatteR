@@ -6,7 +6,7 @@
  */
 import React, { useEffect, useRef } from "react";
 import { SplatRenderer } from "../video/splatRenderer";
-import { BudgetGovernor, lodParams, lodProfile } from "../perf";
+import { BudgetGovernor, lodParams, lodProfile, type ViewerQuality } from "../perf";
 import { plyToSv16, SV16_LOG_SCALE_MAX, SV16_LOG_SCALE_MIN } from "../splatData";
 
 type V3 = [number, number, number];
@@ -98,6 +98,8 @@ interface Props {
   initialLookAt: V3;
   maxDistance?: number | null;
   autoRotate: boolean;
+  /** fast = level of detail; high = every splat in view */
+  quality: ViewerQuality;
   /** bump to put the camera back */
   resetNonce: number;
   onProgress: (pct: number) => void;
@@ -107,7 +109,7 @@ interface Props {
 }
 
 export const FastSplatView: React.FC<Props> = ({
-  plyUrl, up, initialPosition, initialLookAt, maxDistance, autoRotate, resetNonce,
+  plyUrl, up, initialPosition, initialLookAt, maxDistance, autoRotate, quality, resetNonce,
   onProgress, onReady, onError, onStats,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -116,6 +118,13 @@ export const FastSplatView: React.FC<Props> = ({
   const dirtyRef = useRef(true);
   const autoRef = useRef(autoRotate);
   autoRef.current = autoRotate;
+  const qualityRef = useRef(quality);
+  qualityRef.current = quality;
+  /** set by the render loop: switch the level-of-detail profile without reloading */
+  const applyQualityRef = useRef<((q: ViewerQuality) => void) | null>(null);
+  useEffect(() => {
+    applyQualityRef.current?.(quality);
+  }, [quality]);
   const cbRef = useRef({ onProgress, onReady, onError, onStats });
   cbRef.current = { onProgress, onReady, onError, onStats };
 
@@ -162,7 +171,7 @@ export const FastSplatView: React.FC<Props> = ({
       if (abort.signal.aborted) return;
 
       const total = new DataView(sv16).getUint32(4, true);
-      const profile = lodProfile();
+      let profile = lodProfile("auto", qualityRef.current);
       try {
         renderer = new SplatRenderer(canvas, Math.max(total, 1), SV16_LOG_SCALE_MIN, LS_RANGE);
       } catch (err: any) {
@@ -171,7 +180,13 @@ export const FastSplatView: React.FC<Props> = ({
       }
       renderer.maxDpr = profile.maxDpr;
       const r = renderer;
-      const governor = new BudgetGovernor(profile);
+      let governor = new BudgetGovernor(profile);
+      applyQualityRef.current = (q) => {
+        profile = lodProfile("auto", q);
+        governor = new BudgetGovernor(profile);
+        r.maxDpr = profile.maxDpr;
+        dirtyRef.current = true;
+      };
       sorter = new Worker(new URL("../video/sortWorker.ts", import.meta.url), { type: "module" });
       let pending = false;
       let sentBuffer = false;
@@ -238,6 +253,7 @@ export const FastSplatView: React.FC<Props> = ({
     })();
 
     return () => {
+      applyQualityRef.current = null;
       abort.abort();
       cancelAnimationFrame(raf);
       ro?.disconnect();

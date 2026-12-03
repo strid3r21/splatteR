@@ -38,6 +38,12 @@ A panel in front of you lists the controls. It hides itself while a video plays;
 - **Splat scenes:** stick forward/back moves you, stick left/right snap-turns, A/X goes back to the start position.
 - **Everywhere:** grip keeps the panel up, B/Y exits VR.
 
+**Quest app:** `quest/build-quest-apk.sh https://<your-splatter-host>` packages splatteR as a Meta Quest app with Meta's Bubblewrap. It runs in the Quest Browser engine, so VR works, unlike the phone APK. It opens as a window in the Quest's app library. It needs Node 18+ and an Android SDK; the script fetches JDK 17 into `~/.bubblewrap` itself.
+1. Deploy first: the build downloads `/manifest.json` and the icons from your site.
+2. Run the script. It writes `~/Desktop/splatteR-quest.apk` and `frontend/public/.well-known/assetlinks.json` (the site vouching for the app).
+3. If the asset-links file changed, commit and deploy it. Otherwise the app shows a browser URL bar.
+4. With the headset in developer mode, run `adb install -r ~/Desktop/splatteR-quest.apk`, then open it under App Library → Unknown Sources.
+
 WebXR (and live camera scanning) only works on a **secure (HTTPS) origin**, so plain `http://<unraid-ip>:7077` won't offer VR. Easy options:
 - **Tailscale:** with the Tailscale plugin on Unraid, run `tailscale serve --bg --https=443 http://localhost:7077` and open `https://<server>.<tailnet>.ts.net` on the Quest (with Tailscale on the headset).
 - **Reverse proxy:** Nginx Proxy Manager / SWAG with a domain and a Let's Encrypt certificate in front of port 7077.
@@ -64,7 +70,7 @@ Open **http://localhost:7077**.
 - **Scan with camera** and photo picking open the phone's camera app. Recordings are capped at 30 s and also saved to *Movies/splatteR*; photos go to *Pictures/splatteR*. With an HTTPS server address, such as Tailscale, the in-page guided recorder works too.
 - **Downloads** of `.ply` files and logs go to *Downloads/splatteR*.
 - **Remembers your server and login.** Use **Server** in the top bar, or the link on the login screen, to switch servers.
-- **Fast viewer (phones):** splats open in a lightweight viewer with level of detail. Far-away splats are thinned out (the remaining ones are drawn bigger so surfaces stay covered) and come back as you zoom in. It also skips splats outside the view, renders at a capped pixel ratio, adjusts the splat budget to hold the frame rate, and loads a compact copy of the splat (about ¼ of the .ply). The **Fast / Full** toolbar button switches to the full-quality viewer, and the choice is remembered. Cardboard and 3D video use the same level of detail on phones.
+- **Viewer quality (toolbar ⚡ button):** **Fast** thins out far-away splats and brings them back as you zoom in (the remaining ones are drawn bigger so surfaces stay covered). It also skips splats outside the view, caps the pixel ratio and adjusts the splat budget to hold the frame rate. **High** draws every splat in view with splatteR's own renderer. **Full** is the GaussianSplats3D viewer, offered on desktop only because it overloads standalone headsets. Defaults: Fast on phones, High on Quest, Full on desktop; your choice is remembered. VR, Cardboard and 3D video follow Fast or High. Both load a compact copy of the splat, about ¼ of the .ply.
 - **Server folder:** mount a photo/video share at `/media` (the *Media Folder* path in the Unraid template, read-only). **Pick from server folder** then lets you browse it with thumbnails and turn a photo or video into a splat without uploading it from the phone. This also works in a desktop browser.
 - **Network shares on the phone:** the normal file picker also shows SMB shares once a share-provider app is installed, such as *CIFS Documents Provider*.
 

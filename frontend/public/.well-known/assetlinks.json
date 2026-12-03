@@ -1,0 +1,10 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.splatter.quest",
+      "sha256_cert_fingerprints": ["9B:EC:07:C5:0C:05:96:0C:11:3A:87:F2:73:80:4A:49:E9:EA:E9:E7:35:43:CD:14:B0:E0:F9:E1:B5:86:8B:3B"]
+    }
+  }
+]

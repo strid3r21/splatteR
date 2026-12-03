@@ -5,7 +5,7 @@ import { SplatRenderer } from "../video/splatRenderer";
 import { mul4, placementMatrix, requestVrSession, useVrSupport, vrPlacement, xrViewParams } from "../xr";
 import { VrHud } from "../vrHud";
 import { plyToSv16, SV16_LOG_SCALE_MAX, SV16_LOG_SCALE_MIN } from "../splatData";
-import { BudgetGovernor, isPhone, lodParams, lodProfile } from "../perf";
+import { BudgetGovernor, isHeadset, isPhone, lodParams, lodProfile, preferredQuality, type ViewerQuality } from "../perf";
 import {
   applyOffset,
   enterCardboardScreen,
@@ -133,6 +133,8 @@ interface PlayerProps {
   xrSession?: any;
   /** scene up vector (photo splats; defaults to the scene's camera_up) */
   up?: [number, number, number];
+  /** fast = level of detail, high = every splat in view (default: the viewer setting) */
+  quality?: ViewerQuality;
 }
 
 const IDENTITY = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
@@ -144,8 +146,10 @@ const rotationY = (a: number) => {
 };
 
 export const VideoSplatPlayer: React.FC<PlayerProps> = ({
-  scene, onClose, photo = false, autoCardboard = false, xrSession: givenXrSession, up,
+  scene, onClose, photo = false, autoCardboard = false, xrSession: givenXrSession, up, quality,
 }) => {
+  const qualityRef = useRef<ViewerQuality>(quality ?? preferredQuality());
+  qualityRef.current = quality ?? qualityRef.current;
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const [cardboard, setCardboard] = useState(false);
   const [cbUi, setCbUi] = useState(true);
@@ -336,10 +340,11 @@ export const VideoSplatPlayer: React.FC<PlayerProps> = ({
     }
     const sorter = new Worker(new URL("../video/sortWorker.ts", import.meta.url), { type: "module" });
     const fovY = 2 * Math.atan((0.5 * manifest.height) / manifest.focal_px);
-    // Level of detail: phones thin out far-away splats to a budget; desktops only skip
-    // splats outside the view. `lodView` describes the view being sorted for.
-    const phone = isPhone();
-    const screenProfile = phone ? lodProfile() : { ...lodProfile(), minPx: 0 };
+    // Level of detail: phones and headsets follow the quality setting (fast = thin out
+    // far-away splats to a budget); desktops only skip splats outside the view.
+    // `lodView` describes the view being sorted for.
+    const q = qualityRef.current;
+    const screenProfile = isPhone() || isHeadset() ? lodProfile("auto", q) : lodProfile("auto", "high");
     let profile = screenProfile;
     renderer.maxDpr = profile.maxDpr;
     let governor = new BudgetGovernor(profile);
@@ -485,7 +490,7 @@ export const VideoSplatPlayer: React.FC<PlayerProps> = ({
       xrSession = session;
       cancelAnimationFrame(raf);
       setInVr(true);
-      profile = lodProfile("xr");
+      profile = lodProfile("xr", qualityRef.current);
       governor = new BudgetGovernor(profile);
       let hud: VrHud | null = null;
       try {

@@ -73,10 +73,17 @@ void main() {
   vec2 e1 = vec2(b, l1 - a);
   e1 = dot(e1, e1) < 1e-12 ? (a >= d ? vec2(1.0, 0.0) : vec2(0.0, 1.0)) : normalize(e1);
   vec2 e2 = vec2(-e1.y, e1.x);
-  vec2 offsetPx = a_corner.x * min(sqrt(l1), 1024.0) * e1 + a_corner.y * min(sqrt(l2), 1024.0) * e2;
 
   v_color = vec4(float(t.w & 0xFFu), float((t.w >> 8u) & 0xFFu), float((t.w >> 16u) & 0xFFu), float(t.w >> 24u)) / 255.0;
-  v_pos = a_corner;
+  // Only cover the part that is visible: alpha * exp(-r^2/2) drops below 1/255 at
+  // r^2 = 2 ln(255 alpha). Faint splats get much smaller quads (less overdraw).
+  float lim = min(3.0, sqrt(max(0.0, 2.0 * log(255.0 * v_color.a))));
+  if (lim < 0.05) {
+    gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
+    return;
+  }
+  v_pos = a_corner * (lim / 3.0);
+  vec2 offsetPx = v_pos.x * min(sqrt(l1), 1024.0) * e1 + v_pos.y * min(sqrt(l2), 1024.0) * e2;
   gl_Position = vec4(clip.xy / clip.w + offsetPx * 2.0 / u_viewport, 0.0, 1.0);
 }
 `;

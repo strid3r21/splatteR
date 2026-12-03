@@ -18,6 +18,7 @@ cache/
 *.png
 *.PNG
 !assets/icon.png
+!frontend/public/icons/*.png
 *.webp
 *.mp4
 *.ply
@@ -30,3 +31,7 @@ cache/
 *.bin
 *.gguf
 *.onnx
+
+# Meta Quest app build (generated project, signing keys)
+quest/build/
+*.keystore
