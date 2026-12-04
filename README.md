@@ -80,8 +80,11 @@ Get the APK from the [`android` release](https://github.com/strid3r21/splatteR/r
 To build it locally, you need the Android SDK and JDK 17+:
 
 ```bash
-cd android && ./gradlew assembleRelease   # app/build/outputs/apk/release/app-release.apk
+cd android && ./gradlew assembleClassicRelease     # splatteR: app/build/outputs/apk/classic/release/
+cd android && ./gradlew assembleSplatter2Release   # Splatter2: app/build/outputs/apk/splatter2/release/
 ```
+
+**Splatter2** is a second Android app built from the same project (`com.splatter.app2`, installs next to splatteR). It adds a native splat viewer. The phone's GPU sorts the splats every frame with OpenGL ES 3.2 compute shaders, so moving around stays smooth and nothing is thinned out. Open a splat and tap **Smooth** in the toolbar. On a Quest, Splatter2 runs as a normal 2D window and the button reads **VR**. It downloads the splat and opens it in an immersive OpenXR view drawn by the same renderer. Controls: left stick moves you where you look, right stick ←/→ snap-turns 30° and ↑/↓ moves up and down, A or X goes back to the start view, and B or Y leaves VR. Sideload with `adb install -r Splatter2.apk` (developer mode). The renderer lives in `android/app/src/main/cpp/`. `android/native-test/run.sh` checks it on a desktop with Mesa's software OpenGL ES.
 
 Release signing reads `android/keystore.properties` (`storeFile`, `storePassword`, `keyAlias`, `keyPassword`, which is git-ignored) or the `SPLATTER_KEYSTORE_*` environment variables. The CI build uses the repo secrets `SPLATTER_KEYSTORE_B64` and `SPLATTER_KEYSTORE_PASSWORD`. Without them the APK is debug-signed, so it won't update over an installed release build.
 

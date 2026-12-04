@@ -113,9 +113,56 @@ class MainActivity : Activity() {
         CookieManager.getInstance().flush() // stay logged in
         // PIN lock: cover the app before Android snapshots it for the recent-apps list.
         // Not while our own camera / file picker is up (that returns to the same screen).
-        if (fileCallback == null && pendingCameraAction == null && pendingWebPermission == null) {
+        if (launchingViewer) {
+            launchingViewer = false // going to our own native viewer, not leaving the app
+        } else if (fileCallback == null && pendingCameraAction == null && pendingWebPermission == null) {
             web.evaluateJavascript("window.splatterLock && window.splatterLock()", null)
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (SplatViewerActivity.lockOnReturn) {
+            SplatViewerActivity.lockOnReturn = false
+            web.evaluateJavascript("window.splatterLock && window.splatterLock()", null)
+        }
+    }
+
+    private var launchingViewer = false
+
+    /** Quest: download the splat (with a progress dialog), then go immersive. */
+    private fun openInVr(url: String, camera: FloatArray) {
+        var cancelled = false
+        val text = TextView(this).apply {
+            val pad = (20 * resources.displayMetrics.density).toInt()
+            setPadding(pad, pad, pad, pad)
+            text = "Loading splat..."
+        }
+        val dlg = AlertDialog.Builder(this)
+            .setTitle("Opening in VR")
+            .setView(text)
+            .setNegativeButton("Cancel") { _, _ -> cancelled = true }
+            .setOnCancelListener { cancelled = true }
+            .show()
+        Thread {
+            try {
+                val (buf, size) = SplatDownload.fetch(url, { cancelled }) { pct ->
+                    runOnUiThread { text.text = "Loading splat... $pct%" }
+                }
+                runOnUiThread {
+                    dlg.dismiss()
+                    if (cancelled) return@runOnUiThread
+                    launchingViewer = true
+                    SplatXrActivity.start(this, SplatXrActivity.Scene(buf, size, camera))
+                }
+            } catch (_: SplatDownload.Cancelled) {
+            } catch (e: Exception) {
+                runOnUiThread {
+                    dlg.dismiss()
+                    Toast.makeText(this, "Could not load the splat: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }.start()
     }
 
     @Deprecated("Deprecated in Java")
@@ -203,7 +250,50 @@ class MainActivity : Activity() {
         /** PIN lock on: keep the app's contents out of the recent-apps preview (Android 13+). */
         @JavascriptInterface
         fun setPrivate(on: Boolean) = runOnUiThread {
+            SplatViewerActivity.privateMode = on
             if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(!on)
+        }
+
+        /** Running on a Quest: the native viewer opens in immersive VR. */
+        @JavascriptInterface
+        fun headset(): Boolean = BuildConfig.NATIVE_VIEWER && SplatXrActivity.isHeadset()
+
+        /** Native viewer is available (GPU-sorted splats, full quality). */
+        @JavascriptInterface
+        fun nativeViewer(): Boolean = BuildConfig.NATIVE_VIEWER
+
+        /**
+         * Open a photo splat in the native viewer. json: {url, pos?, look?, up?, maxDist?}
+         * with `url` the scene's absolute splat.sv16 address (same server, so the login cookie applies).
+         */
+        @JavascriptInterface
+        fun openNativeViewer(json: String) = runOnUiThread {
+            if (!BuildConfig.NATIVE_VIEWER) return@runOnUiThread
+            try {
+                val o = org.json.JSONObject(json)
+                fun vec(k: String): FloatArray? = o.optJSONArray(k)?.takeIf { it.length() == 3 }?.let { a ->
+                    FloatArray(3) { a.getDouble(it).toFloat() }
+                }
+                val url = o.getString("url")
+                val home = Uri.parse(prefs.getString(KEY_SERVER, "") ?: "")
+                val target = Uri.parse(url)
+                if (target.host != home.host || target.port != home.port) return@runOnUiThread
+                if (SplatXrActivity.isHeadset()) {
+                    val cam = (vec("pos") ?: floatArrayOf(0f, 0f, -0.5f)) +
+                        (vec("look") ?: floatArrayOf(0f, 0f, 2.5f)) + (vec("up") ?: floatArrayOf(0f, -1f, 0f))
+                    openInVr(url, cam)
+                    return@runOnUiThread
+                }
+                launchingViewer = true
+                startActivity(
+                    SplatViewerActivity.intent(
+                        this@MainActivity, url, vec("pos"), vec("look"), vec("up"), o.optDouble("maxDist", 0.0).toFloat()
+                    )
+                )
+            } catch (e: Exception) {
+                launchingViewer = false
+                Toast.makeText(this@MainActivity, "Could not open the viewer: ${e.message}", Toast.LENGTH_LONG).show()
+            }
         }
     }
 

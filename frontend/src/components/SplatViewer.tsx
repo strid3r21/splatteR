@@ -11,6 +11,7 @@ import {
   Keyboard,
   Loader2,
   Maximize2,
+  Rocket,
   Square,
   Minimize2,
   Orbit,
@@ -33,6 +34,21 @@ interface SplatViewerProps {
   onEdit?: (scene: SceneRecord) => void;
   /** unload the splat (show nothing) */
   onClose?: () => void;
+}
+
+/** Android app: hand the splat to the native GPU-sorted viewer. */
+function openNative(scene: SceneRecord) {
+  const cam = scene.camera ?? ({} as any);
+  const url = new URL(scene.ply_url!.replace(/splat\.ply$/, "splat.sv16"), window.location.href).href;
+  (window as any).SplatterApp.openNativeViewer(
+    JSON.stringify({
+      url,
+      pos: cam.initial_position ?? [0, 0, -0.5],
+      look: cam.initial_look_at ?? [0, 0, 2.5],
+      up: cam.camera_up ?? [0, -1, 0],
+      maxDist: cam.max_distance ?? 0,
+    })
+  );
 }
 
 type UpAxisPreset = {
@@ -509,6 +525,20 @@ export const SplatViewer: React.FC<SplatViewerProps> = ({ scene, onCancel, onRet
       {/* Bottom Floating Toolbar */}
       {scene && scene.status === "completed" && (
         <div className="viewer-toolbar">
+          {scene.ply_url && (window as any).SplatterApp?.nativeViewer?.() && (
+            <button
+              className="toolbar-btn active"
+              onClick={() => openNative(scene)}
+              title={
+                (window as any).SplatterApp?.headset?.()
+                  ? "View in VR (native, full quality): left stick move, right stick turn / up-down, A/X reset, B/Y exit"
+                  : "Open in the app's native viewer: GPU-sorted, full quality, smooth"
+              }
+            >
+              {(window as any).SplatterApp?.headset?.() ? <Glasses size={15} /> : <Rocket size={15} />}
+              <span>{(window as any).SplatterApp?.headset?.() ? "VR" : "Smooth"}</span>
+            </button>
+          )}
           <button
             className="toolbar-btn"
             onClick={() => setResetNonce((n) => n + 1)}
@@ -615,7 +645,7 @@ export const SplatViewer: React.FC<SplatViewerProps> = ({ scene, onCancel, onRet
             <span>Keys</span>
           </button>
 
-          {scene.ply_url && (
+          {scene.ply_url && !(window as any).SplatterApp?.headset?.() && (
             <button
               className={`toolbar-btn ${vrSession ? "active" : ""}`}
               onClick={() => void enterVr()}

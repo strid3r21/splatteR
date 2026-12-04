@@ -49,14 +49,17 @@ jobs:
           SPLATTER_VERSION_NAME: 1.${{ github.run_number }}
         run: |
           chmod +x gradlew
-          ./gradlew assembleRelease --no-daemon --console=plain
-          cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/splatteR.apk"
+          ./gradlew assembleClassicRelease assembleSplatter2Release --no-daemon --console=plain
+          cp app/build/outputs/apk/classic/release/app-classic-release.apk "$RUNNER_TEMP/splatteR.apk"
+          cp app/build/outputs/apk/splatter2/release/app-splatter2-release.apk "$RUNNER_TEMP/Splatter2.apk"
 
       - name: Keep the APK as a build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: splatteR-apk
-          path: ${{ runner.temp }}/splatteR.apk
+          name: android-apks
+          path: |
+            ${{ runner.temp }}/splatteR.apk
+            ${{ runner.temp }}/Splatter2.apk
 
       # Only release-signed builds are published, so installed copies can update in place
       - name: Publish to the "android" release
@@ -65,5 +68,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release view android >/dev/null 2>&1 || gh release create android --title "splatteR Android app" \
-            --notes "Latest Android app build. Install splatteR.apk on your phone, then enter your splatteR server address." --latest=false
-          gh release upload android "$RUNNER_TEMP/splatteR.apk" --clobber
+            --notes "Latest Android app builds: splatteR.apk (the original app) and Splatter2.apk (adds the smooth native splat viewer). They install side by side; enter your splatteR server address on first start." --latest=false
+          gh release upload android "$RUNNER_TEMP/splatteR.apk" "$RUNNER_TEMP/Splatter2.apk" --clobber
