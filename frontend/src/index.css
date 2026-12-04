@@ -2690,3 +2690,35 @@ a.toolbar-btn {
   border-color: var(--accent);
   box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.45);
 }
+
+/* Orbit pivot: pick the point, save the starting view */
+.pivot-bar {
+  position: absolute;
+  left: 50%;
+  bottom: 70px;
+  transform: translateX(-50%);
+  z-index: 25;
+  max-width: min(560px, calc(100% - 24px));
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px 12px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  background: rgba(16, 20, 29, 0.88);
+  color: var(--text-0);
+  font-size: 13px;
+  text-align: center;
+}
+.pivot-actions {
+  display: flex;
+  gap: 8px;
+}
+.pivot-actions button {
+  margin-top: 0;
+  width: auto;
+  padding: 6px 12px;
+  font-size: 12.5px;
+}

@@ -18,6 +18,7 @@ import {
   cancelScene,
   deleteScene,
   updateScene,
+  type ScenePatch,
   fetchMe,
   fetchScene,
   fetchScenes,
@@ -291,6 +292,12 @@ export const App: React.FC = () => {
     } catch (err: any) {
       setErrorBanner(err?.message || "Failed to import .ply file.");
     }
+  };
+
+  /** starting view / pivot from the viewer: not optimistic, the server builds the camera */
+  const handleSaveView = async (sceneId: string, patch: ScenePatch) => {
+    const updated = await updateScene(sceneId, patch);
+    setScenes((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
   };
 
   const handleUpdateScene = async (sceneId: string, patch: { name?: string; favorite?: boolean }) => {
@@ -619,6 +626,7 @@ export const App: React.FC = () => {
               onCancel={(id) => void handleCancel(id)}
               onRetry={handleStartRetry}
               onClose={requestCloseViewer}
+              onSaveView={handleSaveView}
               siblings={(browse?.ids ?? []).map((id) => scenes.find((x) => x.id === id)).filter((x): x is SceneRecord => Boolean(x))}
               onEdit={(s) => {
                 setEditingId(s.id);

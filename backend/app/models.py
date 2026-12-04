@@ -68,6 +68,10 @@ class SceneRecord(BaseModel):
     error: str | None = None
     image_url: str | None = None
     orbit_url: str | None = None
+    # Orbit videos solved with COLMAP: the frames + camera model as a COLMAP project zip
+    colmap_url: str | None = None
+    # The generated starting view, kept when the user saves their own view / pivot
+    camera_default: CameraPreset | None = None
     ply_url: str | None = None
     ply_size_bytes: int | None = None
     video_url: str | None = None  # SV16 3D-video manifest

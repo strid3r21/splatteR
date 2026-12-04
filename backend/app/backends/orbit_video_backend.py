@@ -2,8 +2,10 @@
 
 For orbit videos made by an image-to-video model (e.g. MiniMax H3 FL2VA with the photo
 as first AND last frame and a "camera orbits 360° around them, everything frozen"
-prompt): sample frames, recover every frame's camera and a dense point cloud with
-VGGT, then train a high-resolution gsplat 3DGS.
+prompt): sample frames, recover every frame's camera with COLMAP's global mapper (GLOMAP; VGGT
+if that fails or isn't installed), then train a high-resolution gsplat 3DGS. The
+background can be cut away, kept as a backdrop behind the subject, or trained as part
+of a real 3D scene.
 """
 
 from __future__ import annotations
@@ -24,12 +26,15 @@ from ..models import CameraPreset
 from .base import SplatBackend, check_cancelled, run_cancellable
 from .gsplat_trainer import train_gsplat_from_orbit
 from .pose_estimator import reconstruct_frames, vggt_available
+from .sfm_colmap import colmap_available, reconstruct_frames_colmap
 from .subject_matting import SUBJECT_BG
 
 logger = logging.getLogger(__name__)
 
 MAX_CLIP_S = 30.0
 FRAMES_DIR = "orbit_frames"
+COLMAP_DIR = "colmap_sparse"  # the COLMAP model, for the "COLMAP project" download
+BACKGROUNDS = ("remove", "keep", "scene")
 
 
 def _as_bool(v: Any) -> bool:
@@ -72,7 +77,7 @@ class OrbitVideoBackend(SplatBackend):
     name = "Orbit Video → 3D Scene"
     description = (
         "Upload a video that circles a person/object/scene (e.g. from an image-to-video "
-        "model); VGGT recovers the cameras and gsplat builds a high-resolution splat."
+        "model); COLMAP (GLOMAP) recovers the cameras and gsplat builds a high-resolution splat."
     )
     recommended_vram_gb = 16
     scene_type = "scene"
@@ -86,8 +91,8 @@ class OrbitVideoBackend(SplatBackend):
     def check_availability(self) -> tuple[bool, str | None]:
         if importlib.util.find_spec("gsplat") is None:
             return False, "`gsplat` is not installed in this image."
-        if not vggt_available():
-            return False, "VGGT is not installed in this image."
+        if not vggt_available() and not colmap_available():
+            return False, "Neither COLMAP (pycolmap) nor VGGT is installed in this image."
         if shutil.which("ffmpeg") is None:
             return False, "ffmpeg is not installed in this image."
         return True, None
@@ -106,7 +111,10 @@ class OrbitVideoBackend(SplatBackend):
         n_frames = max(16, min(96, int(params.get("orbit_frames", 48))))
         iterations = max(1500, min(10000, int(params.get("iterations", 5000))))
         res = max(512, min(1280, int(params.get("train_res", 960))))
-        subject_only = _as_bool(params.get("subject_only", True))
+        background = str(params.get("background") or "")
+        if background not in BACKGROUNDS:
+            background = "remove" if _as_bool(params.get("subject_only", True)) else "scene"
+        subject_only = background == "remove"
         start_s = max(0.0, float(params.get("start_s", 0.0)))
         duration_s = max(1.0, min(MAX_CLIP_S, float(params.get("duration_s", MAX_CLIP_S))))
         scene_dir = output_ply_path.parent
@@ -169,8 +177,32 @@ class OrbitVideoBackend(SplatBackend):
             mark("extract_frames")
             check_cancelled(cancel)
 
-            report(15, f"Recovering cameras for {len(frames)} frames (VGGT)...")
-            rec = reconstruct_frames(frames, (fw, fh), gpu_index=gpu_index)
+            rec = None
+            solver = "vggt"
+            shutil.rmtree(scene_dir / COLMAP_DIR, ignore_errors=True)
+            if colmap_available():
+                report(15, f"Recovering cameras for {len(frames)} frames (COLMAP / GLOMAP)...")
+                try:
+                    rec = reconstruct_frames_colmap(
+                        frames, (fw, fh), tmp_dir / "colmap", cancel, export_dir=scene_dir / COLMAP_DIR
+                    )
+                except Exception as exc:  # noqa: BLE001 - fall back to VGGT
+                    logger.warning("COLMAP failed (%s); using VGGT", exc)
+                    rec = None
+                check_cancelled(cancel)
+                if rec is not None:
+                    solver = "colmap"
+                else:
+                    shutil.rmtree(scene_dir / COLMAP_DIR, ignore_errors=True)
+                    logger.info("COLMAP could not place enough frames; falling back to VGGT")
+            if rec is None:
+                if not vggt_available():
+                    raise RuntimeError(
+                        "COLMAP could not work out the cameras for this video (not enough "
+                        "matching detail between frames) and VGGT isn't installed."
+                    )
+                report(18, f"Recovering cameras for {len(frames)} frames (VGGT)...")
+                rec = reconstruct_frames(frames, (fw, fh), gpu_index=gpu_index)
             if len(rec.kept) < 8:
                 raise RuntimeError(
                     f"Only {len(rec.kept)} frames could be placed in 3D; the video probably isn't a "
@@ -183,6 +215,15 @@ class OrbitVideoBackend(SplatBackend):
             points = rec.points - centre
             up = -c2ws[:, :3, 1].mean(axis=0)
             span = _orbit_span_deg(c2ws, up)
+            if span > 120:
+                # The turntable axis is the normal of the camera circle; the cameras' own
+                # "up" tilts with them (they usually look down a little at the subject).
+                pos = c2ws[:, :3, 3] - c2ws[:, :3, 3].mean(axis=0)
+                normal = np.linalg.svd(pos, full_matrices=False)[2][-1]
+                if float(normal @ up) < 0:
+                    normal = -normal
+                if float(normal @ up) / (np.linalg.norm(up) + 1e-9) > 0.7:  # sane: within ~45°
+                    up = normal.astype(np.float32)
             radius = float(np.median(np.linalg.norm(c2ws[:, :3, 3], axis=-1)))
             logger.info("Orbit covers %.0f° of azimuth at radius %.3f", span, radius)
             (scene_dir / "cameras.json").write_text(json.dumps({
@@ -190,21 +231,21 @@ class OrbitVideoBackend(SplatBackend):
                 "c2w_opencv": c2ws.tolist(),
                 "K": ks.tolist(),
             }), encoding="utf-8")
-            mark("vggt")
+            mark(solver)
             check_cancelled(cancel)
 
             masks = None
-            if subject_only:
+            if background in ("remove", "keep"):
                 from .subject_matting import matte_frames
 
-                report(30, f"Cutting out the subject in {len(frames)} frames...")
+                report(30, f"Finding the subject in {len(frames)} frames...")
                 masks = matte_frames(frames, gpu_index, scene_dir / "masks", cancel)
-                if masks is not None:
+                if masks is not None and subject_only:
                     # Seed only from points on the subject
                     from .gsplat_trainer import hull_outside_fraction
 
                     on = hull_outside_fraction(points, c2ws, ks, masks) <= 0.25
-                    if int(on.sum()) >= 2000:
+                    if int(on.sum()) >= 500:
                         points, cols = points[on], rec.colors[on]
                     else:
                         cols = rec.colors
@@ -223,10 +264,12 @@ class OrbitVideoBackend(SplatBackend):
                 iterations=iterations,
                 gpu_index=gpu_index,
                 progress_cb=progress_cb,
-                anchor_views=[0],
-                alpha_masks=masks,
+                anchor_views=[],  # every frame counts the same (no favoured first view)
+                alpha_masks=masks if subject_only else None,
                 bg_rgb=SUBJECT_BG,
                 init_points=(points, cols),
+                background=background,
+                subject_masks=masks if background == "keep" else None,
             )
             mark(f"gsplat_train({iterations} iters)")
 
@@ -236,16 +279,21 @@ class OrbitVideoBackend(SplatBackend):
             camera_override["camera_up"] = [round(float(v), 4) for v in up_n]
             camera_override["initial_position"] = [round(float(v), 4) for v in c2ws[0, :3, 3]]
             camera_override["initial_look_at"] = [0.0, 0.0, 0.0]
-            camera_override["max_distance"] = round((2.6 if subject_only else 1.7) * radius, 4)
+            # layered scenes: stay inside the backdrop (1.35 x the orbit radius)
+            camera_override["max_distance"] = round(
+                {"remove": 2.6, "keep": 1.2}.get(background, 1.7) * radius, 4
+            )
         vlm_meta = params.get("_vlm_meta")
         if isinstance(vlm_meta, dict):
             vlm_meta["orbit_video"] = {
+                "camera_solver": solver,
+                "background": background,
                 "frames_used": len(frames),
                 "frames_dropped": len(idx) - len(frames),
                 "orbit_span_deg": round(span, 1),
                 "closed_loop": closed_loop,
                 "train_size": [fw, fh],
-                "vggt_points": int(len(rec.points)),
+                "sfm_points": int(len(rec.points)),
                 "gsplat_psnr_db": round(psnr, 2),
                 "stage_timings_s": timings,
             }

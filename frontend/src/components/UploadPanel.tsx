@@ -31,6 +31,7 @@ export interface VideoOptions {
   iterations: number;
   trainRes: number;
   subjectOnly: boolean;
+  orbitBackground: "remove" | "keep" | "scene";
   cleanEdges: boolean;
   bgFill: boolean;
   stableDepth: boolean;
@@ -131,8 +132,9 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
   const [targetSplats, setTargetSplats] = useState(500_000);
   const [clipLength, setClipLength] = useState<number | null>(null);
   const [videoKind, setVideoKind] = useState<"3d_video" | "orbit">("orbit");
-  const [orbitFrames, setOrbitFrames] = useState(48);
-  const [orbitIters, setOrbitIters] = useState(5000);
+  const [orbitFrames, setOrbitFrames] = useState(64);
+  const [orbitIters, setOrbitIters] = useState(8000);
+  const [orbitBackground, setOrbitBackground] = useState<"remove" | "keep" | "scene">("keep");
   const [orbitRes, setOrbitRes] = useState(960);
   const [cleanEdges, setCleanEdges] = useState(true);
   const [bgFill, setBgFill] = useState(true);
@@ -156,8 +158,13 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
       setVideoDuration(num(p.duration_s, MAX_VIDEO_S));
       setVideoFocal(num(p.focal_35mm, 28));
       setVideoKind(retrySource.backend === "video_orbit" ? "orbit" : "3d_video");
-      setOrbitFrames(num(p.orbit_frames, 48));
-      setOrbitIters(num(p.iterations, 5000));
+      setOrbitFrames(num(p.orbit_frames, 64));
+      setOrbitIters(num(p.iterations, 8000));
+      setOrbitBackground(
+        p.background === "remove" || p.background === "keep" || p.background === "scene"
+          ? p.background
+          : p.subject_only === false ? "scene" : "remove"
+      );
       setOrbitRes(num(p.train_res, 960));
       setCleanEdges(p.clean_edges !== false);
       setBgFill(p.bg_fill !== false);
@@ -279,6 +286,7 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
         iterations: orbitIters,
         trainRes: orbitRes,
         subjectOnly,
+        orbitBackground,
         cleanEdges,
         bgFill,
         stableDepth,
@@ -502,7 +510,8 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
             <>
               <p className="field-hint">
                 A video circling a person, object or scene that stays still. splatteR recovers
-                every frame's camera (VGGT) and trains one high-resolution splat you can orbit.
+                every frame's camera (COLMAP / GLOMAP) and trains one high-resolution splat you
+                can orbit.
                 Tip for MiniMax H3 FL2VA: use the photo as both the first and last frame and
                 prompt something like “the camera slowly orbits 360° around them, everyone
                 frozen completely still, no movement”.
@@ -512,8 +521,8 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
                   <label htmlFor="orbit-frames">Frames to use</label>
                   <select id="orbit-frames" value={orbitFrames} onChange={(e) => setOrbitFrames(Number(e.target.value))}>
                     <option value={32}>32 · faster</option>
-                    <option value={48}>48 · balanced</option>
-                    <option value={64}>64</option>
+                    <option value={48}>48</option>
+                    <option value={64}>64 · balanced</option>
                     <option value={96}>96 · most detail</option>
                   </select>
                 </div>
@@ -523,6 +532,7 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
                     <option value={3000}>3000 steps</option>
                     <option value={5000}>5000 steps</option>
                     <option value={8000}>8000 steps</option>
+                    <option value={10000}>10000 steps · sharpest</option>
                   </select>
                 </div>
                 <div className="field-group" style={{ flex: 1 }}>
@@ -552,10 +562,25 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
                   />
                 </div>
               </div>
-              <label className="check-row">
-                <input type="checkbox" checked={subjectOnly} onChange={(e) => setSubjectOnly(e.target.checked)} />
-                <span>Subject only (cut out the background)</span>
-              </label>
+              <div className="field-group">
+                <label htmlFor="orbit-bg">Background</label>
+                <select
+                  id="orbit-bg"
+                  value={orbitBackground}
+                  onChange={(e) => setOrbitBackground(e.target.value as "remove" | "keep" | "scene")}
+                >
+                  <option value="keep">Keep, as a backdrop behind the subject</option>
+                  <option value="remove">Remove (subject only)</option>
+                  <option value="scene">Keep, as real 3D (filmed footage of a real place)</option>
+                </select>
+                <div className="field-hint">
+                  {{
+                    keep: "The background stays, but always behind the subject: orbiting never puts it in front. Best for generated 360° videos.",
+                    remove: "Only the person / object, on transparent space.",
+                    scene: "Everything is reconstructed where it really is. Needs a real, consistent scene (e.g. a phone walk-around).",
+                  }[orbitBackground]}
+                </div>
+              </div>
               {clipLength !== null && <div className="field-hint">Clip is {clipLength.toFixed(1)}s.</div>}
               {!activeBackendObj?.available && activeBackendObj?.reason && (
                 <div className="backend-reason">{activeBackendObj.reason}</div>

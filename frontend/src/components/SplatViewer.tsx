@@ -3,6 +3,8 @@ import * as GaussianSplats3D from "@mkkellogg/gaussian-splats-3d";
 import {
   Box,
   Compass,
+  Crosshair,
+  Boxes,
   Download,
   Eraser,
   FileText,
@@ -22,8 +24,8 @@ import {
 import type { SceneRecord } from "../types";
 import { requestVrSession, useVrSupport, type Vec3 } from "../xr";
 import { VideoSplatPlayer } from "./VideoSplatPlayer";
-import { sceneDiagnosticsUrl, sceneLogUrl } from "../api";
-import { FastSplatView, type FastViewStats } from "./FastSplatView";
+import { sceneDiagnosticsUrl, sceneLogUrl, type ScenePatch } from "../api";
+import { FastSplatView, type FastViewHandle, type FastViewStats } from "./FastSplatView";
 import { isPhone, preferredQuality, qualityOptions, setPreferredQuality, type ViewerQuality } from "../perf";
 
 interface SplatViewerProps {
@@ -36,6 +38,8 @@ interface SplatViewerProps {
   onClose?: () => void;
   /** the list this scene was opened from (next / previous in the native viewers) */
   siblings?: SceneRecord[];
+  /** save the starting view / orbit pivot */
+  onSaveView?: (sceneId: string, patch: ScenePatch) => Promise<void>;
 }
 
 /** Android app: hand the splat (and the list it's in, for next / previous) to the native
@@ -54,8 +58,15 @@ function openNative(scene: SceneRecord, siblings: SceneRecord[] | undefined, fla
       maxDist: cam.max_distance ?? 0,
     };
   };
+  // The current splat's fields at the top level too: older app versions only read those
   (window as any).SplatterApp.openNativeViewer(
-    JSON.stringify({ kind: "photo", items: list.map(item), index: list.findIndex((s) => s.id === scene.id), flat })
+    JSON.stringify({
+      ...item(scene),
+      kind: "photo",
+      items: list.map(item),
+      index: list.findIndex((s) => s.id === scene.id),
+      flat,
+    })
   );
 }
 
@@ -81,7 +92,7 @@ function matchUpIndex(up: [number, number, number] | undefined): number {
   return idx >= 0 ? idx : 0;
 }
 
-export const SplatViewer: React.FC<SplatViewerProps> = ({ scene, onCancel, onRetry, onEdit, onClose, siblings }) => {
+export const SplatViewer: React.FC<SplatViewerProps> = ({ scene, onCancel, onRetry, onEdit, onClose, siblings, onSaveView }) => {
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const mountRef = useRef<HTMLDivElement | null>(null);
   const viewerRef = useRef<any>(null);
@@ -100,6 +111,60 @@ export const SplatViewer: React.FC<SplatViewerProps> = ({ scene, onCancel, onRet
   const [quality, setQuality] = useState<ViewerQuality>(() => preferredQuality());
   const fast = quality !== "full";
   const [fastStats, setFastStats] = useState<FastViewStats | null>(null);
+  // Pivot: pick the point to orbit around, then save it (with this view) as the default
+  const [pivotMode, setPivotMode] = useState(false);
+  const [pivotMsg, setPivotMsg] = useState<string | null>(null);
+  const [savingView, setSavingView] = useState(false);
+  const fastHandleRef = useRef<FastViewHandle | null>(null);
+  useEffect(() => {
+    setPivotMode(false);
+    setPivotMsg(null);
+  }, [scene?.id]);
+
+  const currentView = (): { position: number[]; lookAt: number[] } | null => {
+    if (fastHandleRef.current && fast) return fastHandleRef.current.getView();
+    const v = viewerRef.current;
+    if (v?.camera && v?.controls) {
+      const p = v.camera.position, t = v.controls.target;
+      return { position: [p.x, p.y, p.z], lookAt: [t.x, t.y, t.z] };
+    }
+    return null;
+  };
+
+  const saveView = async () => {
+    if (!scene || !onSaveView) return;
+    const view = currentView();
+    if (!view) return;
+    setSavingView(true);
+    try {
+      await onSaveView(scene.id, { camera: { initial_position: view.position, initial_look_at: view.lookAt } });
+      setPivotMode(false);
+      setPivotMsg("Saved: the splat now opens at this view and orbits around this pivot (also in the app and VR).");
+    } catch (err: any) {
+      setPivotMsg(err?.message || "Could not save the view.");
+    } finally {
+      setSavingView(false);
+    }
+  };
+
+  const resetView = async () => {
+    if (!scene || !onSaveView) return;
+    setSavingView(true);
+    try {
+      await onSaveView(scene.id, { reset_camera: true });
+      setResetNonce((n) => n + 1);
+      setPivotMsg("Back to the original starting view.");
+    } catch (err: any) {
+      setPivotMsg(err?.message || "Could not reset the view.");
+    } finally {
+      setSavingView(false);
+    }
+  };
+  useEffect(() => {
+    if (!pivotMsg || pivotMode) return;
+    const t = window.setTimeout(() => setPivotMsg(null), 4000);
+    return () => window.clearTimeout(t);
+  }, [pivotMsg, pivotMode]);
   const vr = useVrSupport();
   // Active WebXR session: the viewer is rebuilt in VR mode while this is set
   const [vrSession, setVrSession] = useState<any>(null);
@@ -343,6 +408,9 @@ export const SplatViewer: React.FC<SplatViewerProps> = ({ scene, onCancel, onRet
             autoRotate={autoRotate}
             quality={quality}
             resetNonce={resetNonce}
+            pivotMode={pivotMode}
+            onPivot={() => setPivotMsg("Pivot moved. Orbit to check it, then save.")}
+            handleRef={fastHandleRef}
             onProgress={setLoadProgress}
             onReady={() => setLoading(false)}
             onError={(msg) => {
@@ -502,6 +570,32 @@ export const SplatViewer: React.FC<SplatViewerProps> = ({ scene, onCancel, onRet
         </div>
       )}
 
+      {scene?.ply_url && (pivotMode || pivotMsg) && (
+        <div className="pivot-bar">
+          <span>
+            {pivotMsg ??
+              (fast
+                ? "Tap the splat where it should orbit around (double-tap works any time)."
+                : "Click the splat where it should orbit around.")}
+          </span>
+          {pivotMode && (
+            <div className="pivot-actions">
+              <button className="primary-btn" disabled={savingView} onClick={() => void saveView()}>
+                Save as start view
+              </button>
+              {scene.camera_default && (
+                <button className="secondary-btn" disabled={savingView} onClick={() => void resetView()}>
+                  Original view
+                </button>
+              )}
+              <button className="secondary-btn" onClick={() => { setPivotMode(false); setPivotMsg(null); }}>
+                Done
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Top-Right Source Image / orbit video PiP */}
       {scene && (scene.orbit_url || scene.image_url) && showSourceImage && (
         <div className="source-pip">
@@ -565,6 +659,20 @@ export const SplatViewer: React.FC<SplatViewerProps> = ({ scene, onCancel, onRet
             <RotateCcw size={15} />
             <span>Reset</span>
           </button>
+
+          {scene.ply_url && onSaveView && !vrSession && (
+            <button
+              className={`toolbar-btn ${pivotMode ? "active" : ""}`}
+              onClick={() => {
+                setPivotMode((v) => !v);
+                setPivotMsg(null);
+              }}
+              title="Set the point the camera orbits around (and save the starting view)"
+            >
+              <Crosshair size={15} />
+              <span>Pivot</span>
+            </button>
+          )}
 
           <button
             className={`toolbar-btn ${autoRotate ? "active" : ""}`}
@@ -630,6 +738,18 @@ export const SplatViewer: React.FC<SplatViewerProps> = ({ scene, onCancel, onRet
             >
               <Download size={15} />
               <span>.PLY</span>
+            </a>
+          )}
+
+          {scene.colmap_url && (
+            <a
+              className="toolbar-btn"
+              href={scene.colmap_url}
+              download
+              title="Download the frames + COLMAP cameras (+ masks) to train in another 3DGS tool, e.g. LichtFeld Studio"
+            >
+              <Boxes size={15} />
+              <span>COLMAP</span>
             </a>
           )}
 

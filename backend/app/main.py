@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import re
 import shutil
 import subprocess
@@ -20,7 +21,7 @@ import numpy as np
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from .auth import COOKIE_NAME, SESSION_TTL_SECONDS, PublicUser, UserRecord, UserStore
 from .backends import BACKENDS
@@ -342,6 +343,8 @@ def _run_generation_job_inner(
             record.vlm_analysis = vlm_meta
         if storage.get_orbit_path(scene_id) is not None:
             record.orbit_url = f"/api/scenes/{scene_id}/orbit.mp4"
+        if (storage.scene_dir(scene_id) / "colmap_sparse" / "images.bin").is_file():
+            record.colmap_url = f"/api/scenes/{scene_id}/colmap.zip"
         storage.save(record)
         logger.info("Scene %s completed in %.2fs using %s", scene_id, elapsed, backend_id)
     except JobCancelled:
@@ -852,10 +855,16 @@ def _video_params(
     video_mode: str = "3d_video", orbit_frames: int = 48, iterations: int = 5000,
     train_res: int = 960, subject_only: bool = True,
     clean_edges: bool = True, bg_fill: bool = True, stable_depth: bool = True,
-    target_splats: int = 500_000,
+    target_splats: int = 500_000, orbit_background: str = "",
 ) -> dict[str, Any]:
     orbit = video_mode == "orbit"
+    # Orbit videos: "remove" (subject only), "keep" (backdrop behind the subject) or
+    # "scene" (everything as real 3D). Older clients only send subject_only.
+    background = orbit_background if orbit_background in ("remove", "keep", "scene") else (
+        "remove" if subject_only else "scene"
+    )
     return {
+        "background": background,
         "clean_edges": bool(clean_edges),
         "bg_fill": bool(bg_fill),
         "stable_depth": bool(stable_depth),
@@ -863,7 +872,7 @@ def _video_params(
         "orbit_frames": max(16, min(96, int(orbit_frames))),
         "iterations": max(1500, min(10000, int(iterations))),
         "train_res": max(512, min(1280, int(train_res))),
-        "subject_only": bool(subject_only),
+        "subject_only": background == "remove",
         "fps": max(1, min(30, int(fps))),
         "start_s": max(0.0, float(start_s)),
         "duration_s": max(0.5, min(ORBIT_MAX_S if orbit else MAX_DURATION_S, float(duration_s))),
@@ -921,6 +930,7 @@ async def generate_video_scene(
     iterations: int = Form(default=5000),
     train_res: int = Form(default=960),
     subject_only: bool = Form(default=True),
+    orbit_background: str = Form(default=""),
     clean_edges: bool = Form(default=True),
     bg_fill: bool = Form(default=True),
     stable_depth: bool = Form(default=True),
@@ -956,7 +966,7 @@ async def generate_video_scene(
         params = _video_params(
             fps, start_s, duration_s, density, focal_35mm, gpu_index,
             video_mode, orbit_frames, iterations, train_res, subject_only,
-            clean_edges, bg_fill, stable_depth, target_splats,
+            clean_edges, bg_fill, stable_depth, target_splats, orbit_background,
         )
         # ffmpeg thumbnail runs off the event loop
         return await asyncio.to_thread(
@@ -981,6 +991,7 @@ async def retry_scene(
     vlm_model: str = Form(default=""),
     float_overlays: bool = Form(default=True),
     subject_only: bool = Form(default=True),
+    orbit_background: str = Form(default=""),
     extended_parallax: bool = Form(default=False),
     parallax_strength: str = Form(default="standard"),
     parallax_method: str = Form(default="flashworld"),
@@ -1014,7 +1025,7 @@ async def retry_scene(
         params = _video_params(
             fps, start_s, duration_s, density, focal_35mm, gpu_index,
             mode, orbit_frames, iterations, train_res, subject_only,
-            clean_edges, bg_fill, stable_depth, target_splats,
+            clean_edges, bg_fill, stable_depth, target_splats, orbit_background,
         )
         params["retry_of"] = scene_id
         try:
@@ -1191,6 +1202,45 @@ def get_scene_diagnostics(
     )
 
 
+@app.get("/api/scenes/{scene_id}/colmap.zip")
+def get_scene_colmap(scene_id: str, user: UserRecord = Depends(get_current_user)) -> Response:
+    """Orbit video frames + COLMAP camera model (+ subject masks), laid out for 3DGS tools
+    such as LichtFeld Studio: images/, masks/, sparse/0/{cameras,images,points3D}.bin."""
+    import io
+    import zipfile
+
+    record = _get_owned_scene(scene_id, user)
+    scene_dir = storage.scene_dir(scene_id)
+    sparse = scene_dir / "colmap_sparse"
+    frames_dir = scene_dir / "orbit_frames"
+    if not (sparse / "images.bin").is_file() or not frames_dir.is_dir():
+        raise HTTPException(status_code=404, detail="This scene has no COLMAP project.")
+    # masks/NNN.png follow the order of the frames that were kept (cameras.json)
+    kept: list[str] = []
+    try:
+        kept = list(json.loads((scene_dir / "cameras.json").read_text(encoding="utf-8"))["frames"])
+    except Exception:  # noqa: BLE001 - masks are optional
+        pass
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_STORED) as zf:
+        for f in sorted(frames_dir.glob("*.jpg")):
+            zf.write(f, f"images/{f.name}")
+        for name in ("cameras.bin", "images.bin", "points3D.bin", "rigs.bin", "frames.bin"):
+            if (sparse / name).is_file():
+                zf.write(sparse / name, f"sparse/0/{name}", compress_type=zipfile.ZIP_DEFLATED)
+        masks_dir = scene_dir / "masks"
+        for i, frame in enumerate(kept):
+            m = masks_dir / f"{i:03d}.png"
+            if m.is_file():
+                zf.write(m, f"masks/{Path(frame).stem}.png")
+    filename = f"{_safe_download_name(record.name)}-{scene_id}-colmap.zip"
+    return Response(
+        content=buf.getvalue(),
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
 def _safe_download_name(name: str) -> str:
     cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", name or "scene").strip("._")
     return cleaned[:60] or "scene"
@@ -1317,18 +1367,42 @@ def get_scene_sv16(
     return FileResponse(out, media_type="application/octet-stream")
 
 
+class CameraView(BaseModel):
+    initial_position: list[float] = Field(min_length=3, max_length=3)
+    initial_look_at: list[float] = Field(min_length=3, max_length=3)
+
+
 class SceneUpdate(BaseModel):
     name: str | None = None
     favorite: bool | None = None
+    # Starting view + orbit pivot chosen in the viewer
+    camera: CameraView | None = None
+    # Put the generated starting view back
+    reset_camera: bool | None = None
 
 
 @app.patch("/api/scenes/{scene_id}", response_model=SceneRecord)
 def update_scene(
     scene_id: str, body: SceneUpdate, user: UserRecord = Depends(get_current_user)
 ) -> SceneRecord:
-    """Rename a scene or (un)mark it as a favourite."""
-    _get_owned_scene(scene_id, user)
+    """Rename a scene, (un)mark it as a favourite, or set its starting view and pivot."""
+    current = _get_owned_scene(scene_id, user)
     fields: dict[str, object] = {}
+    if body.camera is not None:
+        vals = body.camera.initial_position + body.camera.initial_look_at
+        if not all(math.isfinite(v) and abs(v) < 1e5 for v in vals):
+            raise HTTPException(status_code=400, detail="Invalid camera.")
+        if math.dist(body.camera.initial_position, body.camera.initial_look_at) < 1e-6:
+            raise HTTPException(status_code=400, detail="The camera can't sit on its pivot.")
+        default = current.camera_default or current.camera
+        fields["camera_default"] = default
+        fields["camera"] = default.model_copy(update={
+            "initial_position": [float(v) for v in body.camera.initial_position],
+            "initial_look_at": [float(v) for v in body.camera.initial_look_at],
+        })
+    elif body.reset_camera and current.camera_default is not None:
+        fields["camera"] = current.camera_default
+        fields["camera_default"] = None
     if body.name is not None:
         name = body.name.strip()
         if not name or len(name) > 120:

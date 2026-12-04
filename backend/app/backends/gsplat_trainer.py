@@ -164,6 +164,25 @@ def hull_outside_fraction(
     return outside / max(1, len(view_ids))
 
 
+def _hull_outside_t(
+    means: torch.Tensor, viewmats: torch.Tensor, ks: torch.Tensor, masks: torch.Tensor, thresh: float = 0.3
+) -> torch.Tensor:
+    """GPU version of `hull_outside_fraction` for every view: (N,) fraction off-silhouette."""
+    n_views, h, w = masks.shape
+    outside = torch.zeros(len(means), device=means.device)
+    for i in range(n_views):
+        cam = means @ viewmats[i, :3, :3].T + viewmats[i, :3, 3]
+        z = cam[:, 2]
+        zs = torch.where(z.abs() < 1e-6, torch.full_like(z, 1e-6), z)
+        u = torch.round(ks[i, 0, 0] * cam[:, 0] / zs + ks[i, 0, 2]).long()
+        v = torch.round(ks[i, 1, 1] * cam[:, 1] / zs + ks[i, 1, 2]).long()
+        inside = (z > 1e-4) & (u >= 0) & (u < w) & (v >= 0) & (v < h)
+        on = torch.zeros(len(means), dtype=torch.bool, device=means.device)
+        on[inside] = masks[i][v[inside], u[inside]] >= thresh
+        outside += (~on).float()
+    return outside / max(1, n_views)
+
+
 def _dilate_mask(m: np.ndarray, px: int) -> np.ndarray:
     if px <= 0:
         return m
@@ -186,6 +205,8 @@ def train_gsplat_from_orbit(
     init_points: tuple[np.ndarray, np.ndarray] | None = None,
     ignore_masks: list[np.ndarray] | None = None,
     bg_rgb: tuple[float, float, float] = (0.5, 0.5, 0.5),
+    background: str = "scene",
+    subject_masks: list[np.ndarray] | None = None,
 ) -> float:
     """Optimize a unified 3D Gaussian Splat .ply from posed orbit frames via gsplat.
 
@@ -202,6 +223,11 @@ def train_gsplat_from_orbit(
       Gaussians stay clean and compact instead of stretching into spiky needles.
     - Prunes near-camera floaters and composites against random backgrounds so empty
       space stays transparent instead of forming black streaks.
+    - `anchor_views=[]` trains every view equally (no oversampled anchor photo).
+    - `background="keep"` (without `alpha_masks`): a layered scene for orbit videos. The
+      subject stays in the middle and everything else is kept behind the camera ring as a
+      backdrop, so orbiting never puts background splats between the viewer and the
+      subject. `subject_masks` (mattes) tell subject splats from stray background ones.
     """
     from gsplat import rasterization
     from gsplat.strategy import DefaultStrategy
@@ -280,6 +306,51 @@ def train_gsplat_from_orbit(
     # Subject-only mode: the subject lies well inside the camera ring (the crop frames it
     # at 80%), so anything beyond band_lo is background that must not exist.
     band_lo = 0.6 * orbit_radius
+    layered = not subject_mode and background == "keep"
+    # Layered scenes: the subject lives inside r_subject, the backdrop beyond r_backdrop;
+    # nothing may sit in between at or above camera height (the floor below may).
+    r_subject = 0.7 * orbit_radius
+    r_backdrop = 1.35 * orbit_radius  # just past the near-camera keep-out (0.28 R)
+    up_np = -c2w_list[:, :3, 1].mean(axis=0)
+    up_np = up_np / (np.linalg.norm(up_np) + 1e-9)
+    up_t = torch.tensor(up_np, dtype=torch.float32, device=device)
+    floor_h = float((c2w_list[:, :3, 3] @ up_np).min()) - 0.25 * orbit_radius
+    hull_masks_t: torch.Tensor | None = None
+    if layered and subject_masks is not None and len(subject_masks) == n_views:
+        ms = []
+        for m in subject_masks:
+            m = np.asarray(m, dtype=np.float32)
+            if m.shape != (img_h, img_w):
+                m = np.asarray(
+                    Image.fromarray((np.clip(m, 0, 1) * 255).astype(np.uint8)).resize(
+                        (img_w, img_h), Image.Resampling.BILINEAR
+                    ),
+                    dtype=np.float32,
+                ) / 255.0
+            ms.append(_dilate_mask(m, 4))
+        hull_masks_t = torch.from_numpy(np.stack(ms)).to(device)
+
+    def _push_to_backdrop(check_hull: bool) -> int:
+        """Layered scenes: move splats out of the forbidden shell (and, with mattes, stray
+        background splats out of the subject zone) onto the backdrop, keeping their
+        apparent size from the centre."""
+        means = params["means"].data
+        r = torch.linalg.norm(means, dim=-1)
+        above_floor = means @ up_t > floor_h
+        bad = (r > r_subject) & (r < r_backdrop) & above_floor
+        if check_hull and hull_masks_t is not None:
+            inner = (r <= r_subject) & above_floor
+            if inner.any():
+                idx = inner.nonzero()[:, 0]
+                off = _hull_outside_t(means[idx], viewmats, ks_t, hull_masks_t) > 0.3
+                bad[idx[off]] = True
+        if not bad.any():
+            return 0
+        rb = r[bad].clamp_min(1e-4)
+        k = torch.clamp(r_backdrop * 1.02 / rb, max=50.0)
+        means[bad] = means[bad] * k[:, None]
+        params["scales"].data[bad] += torch.log(k)[:, None]
+        return int(bad.sum().item())
 
     def _in_keepout(means: torch.Tensor) -> torch.Tensor:
         d = torch.linalg.norm(means, dim=-1)
@@ -294,6 +365,15 @@ def train_gsplat_from_orbit(
     # Tight scale bounds make spiky needles and giant blobs mathematically impossible
     min_log_scale = math.log(max(eff_radius * 0.0015, 1e-4))
     max_log_scale = math.log(max(eff_radius * 0.028, 5e-3))
+
+    def _scale_cap(means: torch.Tensor) -> torch.Tensor:
+        """(N, 1) max log scale: the base cap near the centre, growing with distance so far
+        background splats keep the same apparent size limit."""
+        d = torch.linalg.norm(means.detach(), dim=-1, keepdim=True)
+        return max_log_scale + torch.log(torch.clamp(d / max(eff_radius, 1e-3), 1.0, 30.0))
+
+    def _clamp_scales(scales: torch.Tensor, means: torch.Tensor) -> torch.Tensor:
+        return torch.minimum(torch.clamp(scales, min=min_log_scale), _scale_cap(means))
 
     rng = np.random.default_rng(42)
     sharp_init: tuple[np.ndarray, np.ndarray] | None = None  # supplied init cloud
@@ -430,7 +510,7 @@ def train_gsplat_from_orbit(
 
     w_arr = np.ones(n_views, dtype=np.float32)
     # Anchor views (e.g. the original photo) are oversampled
-    anchors = [i for i in (anchor_views or [0]) if 0 <= i < n_views] or [0]
+    anchors = [i for i in (anchor_views if anchor_views is not None else [0]) if 0 <= i < n_views]
     for i in anchors:
         w_arr[i] = max(w_arr[i], 1.0)
 
@@ -439,7 +519,7 @@ def train_gsplat_from_orbit(
 
     logger.info(
         "Training unified gsplat 3DGS (%d views, %d active, %dx%d, init=%d pts, supplied_init=%s, "
-        "subject_only=%s, %d iters)...",
+        "subject_only=%s, background=%s, %d iters)...",
         n_views,
         int((w_arr > 0).sum()),
         img_w,
@@ -447,13 +527,14 @@ def train_gsplat_from_orbit(
         n_init,
         sharp_init is not None,
         subject_mode,
+        "layered" if layered else background,
         iterations,
     )
 
     last_loss = 0.0
     for step in range(iterations):
         # Oversample the real photos (main + extras) to anchor fidelity and likeness
-        if step % 5 == 0:
+        if anchors and step % 5 == 0:
             v_idx = anchors[(step // 5) % len(anchors)]
         else:
             v_idx = int(sample_rng.choice(n_views, p=sample_probs))
@@ -462,7 +543,7 @@ def train_gsplat_from_orbit(
             opt.zero_grad(set_to_none=True)
 
         quats_norm = F.normalize(params["quats"], dim=-1)
-        scales_clamped = torch.clamp(params["scales"], min_log_scale, max_log_scale)
+        scales_clamped = _clamp_scales(params["scales"], params["means"])
         scales_exp = torch.exp(scales_clamped)
         opacities_sig = torch.sigmoid(params["opacities"])
         colors_sig = torch.sigmoid(params["colors"])
@@ -511,7 +592,9 @@ def train_gsplat_from_orbit(
 
         # Keep scales strictly within safe bounds after optimizer step
         with torch.no_grad():
-            params["scales"].clamp_(min_log_scale, max_log_scale)
+            params["scales"].data.copy_(_clamp_scales(params["scales"].data, params["means"].data))
+            if layered:
+                _push_to_backdrop(check_hull=step % 100 == 0 and step < int(iterations * 0.9))
             # Periodically suppress near-camera floaters right in front of any lens
             if step % 50 == 0:
                 too_close = _in_keepout(params["means"])
@@ -546,8 +629,11 @@ def train_gsplat_from_orbit(
     psnr_vals: list[float] = []
     psnr_export_vals: list[float] = []
     with torch.no_grad():
+        if layered:
+            moved = _push_to_backdrop(check_hull=True)
+            logger.info("Layered scene: %d splats moved to the backdrop at the end", moved)
         quats_norm = F.normalize(params["quats"], dim=-1)
-        scales_clamped = torch.clamp(params["scales"], min_log_scale, max_log_scale)
+        scales_clamped = _clamp_scales(params["scales"], params["means"])
         scales_exp = torch.exp(scales_clamped)
         opacities_sig = torch.sigmoid(params["opacities"])
         colors_sig = torch.sigmoid(params["colors"])

@@ -169,6 +169,8 @@ export interface VideoSettings {
   iterations?: number;
   trainRes?: number;
   subjectOnly?: boolean;
+  /** orbit: cut the background, keep it as a backdrop, or train it as real 3D */
+  orbitBackground?: "remove" | "keep" | "scene";
   cleanEdges?: boolean;
   bgFill?: boolean;
   stableDepth?: boolean;
@@ -190,6 +192,10 @@ function appendVideoSettings(form: FormData, v: VideoSettings): void {
       if (v.iterations) form.set("iterations", String(v.iterations));
       if (v.trainRes) form.set("train_res", String(v.trainRes));
       if (v.subjectOnly !== undefined) form.set("subject_only", String(v.subjectOnly));
+      if (v.orbitBackground) {
+        form.set("orbit_background", v.orbitBackground);
+        form.set("subject_only", String(v.orbitBackground === "remove"));
+      }
     } else {
       if (v.cleanEdges !== undefined) form.set("clean_edges", String(v.cleanEdges));
       if (v.bgFill !== undefined) form.set("bg_fill", String(v.bgFill));
@@ -244,9 +250,18 @@ export async function importPlyFile(file: File, name?: string): Promise<SceneRec
   return res.json();
 }
 
+export interface ScenePatch {
+  name?: string;
+  favorite?: boolean;
+  /** starting view + orbit pivot */
+  camera?: { initial_position: number[]; initial_look_at: number[] };
+  /** back to the generated starting view */
+  reset_camera?: boolean;
+}
+
 export async function updateScene(
   sceneId: string,
-  patch: { name?: string; favorite?: boolean }
+  patch: ScenePatch
 ): Promise<SceneRecord> {
   const res = await fetch(`/api/scenes/${encodeURIComponent(sceneId)}`, {
     method: "PATCH",

@@ -67,6 +67,10 @@ export interface SceneRecord {
   error?: string | null;
   image_url?: string | null;
   orbit_url?: string | null;
+  /** orbit video solved with COLMAP: frames + camera model zip (LichtFeld etc.) */
+  colmap_url?: string | null;
+  /** the generated starting view, set once the user saved their own */
+  camera_default?: CameraPreset | null;
   ply_url?: string | null;
   ply_size_bytes?: number | null;
   video_url?: string | null;

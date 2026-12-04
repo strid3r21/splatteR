@@ -66,6 +66,11 @@ RUN pip install einops kornia omegaconf opencv-python-headless transformers safe
 RUN pip install --no-deps git+https://github.com/facebookresearch/vggt.git@a288dd0f14786c93483e45524328726ab7b1b4ce && \
     python -c "from vggt.models.vggt import VGGT; from vggt.utils.pose_enc import pose_encoding_to_extri_intri; print('VGGT import verified')"
 
+# COLMAP (pycolmap 4.x includes GLOMAP's global mapper): accurate camera poses for orbit
+# videos (SIFT + sequential matching + global SfM, on the CPU). BSD-licensed.
+RUN pip install "pycolmap==4.2.1" && \
+    python -c "import pycolmap; assert hasattr(pycolmap, 'global_mapping'); print('pycolmap', pycolmap.__version__)"
+
 # Video Depth Anything (temporally consistent depth for 3D video). Code Apache-2.0; the
 # Large weights (CC-BY-NC-4.0, personal use) download on first use, pinned in the worker.
 ARG VDA_REV=4f5ae23172ba60fd7bc11ef671cca678842c7072

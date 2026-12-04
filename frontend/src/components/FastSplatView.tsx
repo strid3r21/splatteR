@@ -67,6 +67,46 @@ function viewMatrix(o: Orbit): Float32Array {
   ]);
 }
 
+/**
+ * The point a viewing ray hits on the splat: splats near the ray, front to back, until
+ * their combined coverage passes one half (so a faint floater doesn't win).
+ */
+function pickSplat(sv16: ArrayBuffer, origin: V3, dir: V3, pixelAngle: number): V3 | null {
+  const dv = new DataView(sv16);
+  const n = dv.getUint32(4, true);
+  const bmin = [0, 1, 2].map((k) => dv.getFloat32(8 + 4 * k, true));
+  const ext = [0, 1, 2].map((k) => (dv.getFloat32(20 + 4 * k, true) - bmin[k]) / 65535);
+  const u8 = new Uint8Array(sv16);
+  const hits: { t: number; a: number }[] = [];
+  for (let i = 0, b = 32; i < n; i++, b += 16) {
+    const alpha = u8[b + 15] / 255;
+    if (alpha < 0.1) continue;
+    const px = bmin[0] + dv.getUint16(b, true) * ext[0] - origin[0];
+    const py = bmin[1] + dv.getUint16(b + 2, true) * ext[1] - origin[1];
+    const pz = bmin[2] + dv.getUint16(b + 4, true) * ext[2] - origin[2];
+    const t = px * dir[0] + py * dir[1] + pz * dir[2];
+    if (t <= 1e-3) continue;
+    const d2 = px * px + py * py + pz * pz - t * t;
+    const ls = Math.max(u8[b + 6], u8[b + 7], u8[b + 8]) / 255 * LS_RANGE + SV16_LOG_SCALE_MIN;
+    const r = Math.max(2 * Math.exp(ls), 4 * pixelAngle * t); // 2 sigma, at least a few pixels
+    if (d2 > r * r) continue;
+    hits.push({ t, a: alpha * Math.exp(-2 * d2 / (r * r)) });
+  }
+  if (!hits.length) return null;
+  hits.sort((p, q) => p.t - q.t);
+  let trans = 1;
+  for (const h of hits) {
+    trans *= 1 - h.a;
+    if (trans < 0.5) return add(origin, mul(dir, h.t));
+  }
+  return add(origin, mul(dir, hits[hits.length - 1].t));
+}
+
+/** Current camera, for saving it as the scene's starting view. */
+export interface FastViewHandle {
+  getView: () => { position: V3; lookAt: V3 };
+}
+
 async function fetchWithProgress(url: string, signal: AbortSignal, onProgress: (pct: number) => void): Promise<ArrayBuffer> {
   const res = await fetch(url, { signal });
   if (!res.ok) throw new Error(`Could not load the splat (${res.status})`);
@@ -106,12 +146,33 @@ interface Props {
   onReady: () => void;
   onError: (msg: string) => void;
   onStats?: (s: FastViewStats) => void;
+  /** a single tap / click sets the orbit pivot (a double tap always does) */
+  pivotMode?: boolean;
+  onPivot?: () => void;
+  handleRef?: React.MutableRefObject<FastViewHandle | null>;
 }
 
 export const FastSplatView: React.FC<Props> = ({
   plyUrl, up, initialPosition, initialLookAt, maxDistance, autoRotate, quality, resetNonce,
-  onProgress, onReady, onError, onStats,
+  onProgress, onReady, onError, onStats, pivotMode = false, onPivot, handleRef,
 }) => {
+  const sv16Ref = useRef<ArrayBuffer | null>(null);
+  /** pivot change in progress: the camera stays put and turns to the new point */
+  const pivotAnimRef = useRef<{ from: V3; to: V3; pos: V3; start: number } | null>(null);
+  const pivotModeRef = useRef(pivotMode);
+  pivotModeRef.current = pivotMode;
+  const onPivotRef = useRef(onPivot);
+  onPivotRef.current = onPivot;
+  const upRef = useRef(up);
+  upRef.current = up;
+  if (handleRef) {
+    handleRef.current = {
+      getView: () => {
+        const o = orbitRef.current;
+        return { position: basis(o).pos, lookAt: [...o.target] as V3 };
+      },
+    };
+  }
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const orbitRef = useRef<Orbit>(makeOrbit(initialPosition, initialLookAt, up));
   const homeDistRef = useRef(orbitRef.current.dist);
@@ -169,6 +230,7 @@ export const FastSplatView: React.FC<Props> = ({
         return;
       }
       if (abort.signal.aborted) return;
+      sv16Ref.current = sv16;
 
       const total = new DataView(sv16).getUint32(4, true);
       let profile = lodProfile("auto", qualityRef.current);
@@ -233,6 +295,15 @@ export const FastSplatView: React.FC<Props> = ({
           orbitRef.current.yaw += AUTO_ROTATE_RAD_PER_S * dt;
           dirtyRef.current = true;
         }
+        const anim = pivotAnimRef.current;
+        if (anim) {
+          const k = Math.min(1, (now - anim.start) / 350);
+          const e = k * k * (3 - 2 * k);
+          const target = add(anim.from, mul(sub(anim.to, anim.from), e));
+          orbitRef.current = makeOrbit(anim.pos, target, upRef.current);
+          if (k >= 1) pivotAnimRef.current = null;
+          dirtyRef.current = true;
+        }
         if (!dirtyRef.current && !redraw) return; // nothing changed: save the battery
         const [w, h] = r.fitCanvas();
         const view = viewMatrix(orbitRef.current);
@@ -259,6 +330,7 @@ export const FastSplatView: React.FC<Props> = ({
       ro?.disconnect();
       sorter?.terminate();
       renderer?.dispose();
+      sv16Ref.current = null;
     };
   }, [plyUrl]);
 
@@ -271,6 +343,25 @@ export const FastSplatView: React.FC<Props> = ({
     let pinch = 0;
     let mid: { x: number; y: number } | null = null;
     let panMouse = false;
+    let tap: { x: number; y: number; t: number } | null = null;
+    let lastTap = 0;
+
+    const setPivotAt = (clientX: number, clientY: number) => {
+      const data = sv16Ref.current;
+      if (!data) return;
+      const rect = canvas.getBoundingClientRect();
+      const o = orbitRef.current;
+      const { pos, fwd, right, down } = basis(o);
+      const fy = (0.5 * rect.height) / Math.tan(0.5 * FOV_Y);
+      const x = (clientX - rect.left - rect.width / 2) / fy;
+      const y = (clientY - rect.top - rect.height / 2) / fy;
+      const dir = norm(add(fwd, add(mul(right, x), mul(down, y))));
+      const hit = pickSplat(data, pos, dir, 1 / fy);
+      if (!hit) return;
+      pivotAnimRef.current = { from: [...o.target] as V3, to: hit, pos, start: performance.now() };
+      dirtyRef.current = true;
+      onPivotRef.current?.();
+    };
 
     const zoom = (factor: number) => {
       const o = orbitRef.current;
@@ -305,6 +396,7 @@ export const FastSplatView: React.FC<Props> = ({
     const onDown = (e: PointerEvent) => {
       canvas.setPointerCapture(e.pointerId);
       pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      tap = pointers.size === 1 && e.button === 0 ? { x: e.clientX, y: e.clientY, t: performance.now() } : null;
       panMouse = e.pointerType === "mouse" && (e.button === 2 || e.shiftKey);
       if (pointers.size === 2) {
         const [a, b] = [...pointers.values()];
@@ -321,18 +413,34 @@ export const FastSplatView: React.FC<Props> = ({
         const [a, b] = [...pointers.values()];
         const d = Math.hypot(a.x - b.x, a.y - b.y);
         const m = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+        pivotAnimRef.current = null;
         if (pinch > 0 && d > 0) zoom(pinch / d);
         if (mid) pan(m.x - mid.x, m.y - mid.y);
         pinch = d;
         mid = m;
         return;
       }
+      if (tap && Math.hypot(cur.x - tap.x, cur.y - tap.y) >= 6) tap = null;
+      if (!tap) pivotAnimRef.current = null; // dragging takes over from a pivot change
       const dx = cur.x - prev.x, dy = cur.y - prev.y;
       if (panMouse) pan(dx, dy);
       else rotate(dx, dy);
     };
     const onUp = (e: PointerEvent) => {
       pointers.delete(e.pointerId);
+      if (tap && e.type === "pointerup" && pointers.size === 0) {
+        const now = performance.now();
+        const still = Math.hypot(e.clientX - tap.x, e.clientY - tap.y) < 6 && now - tap.t < 400;
+        if (still) {
+          if (pivotModeRef.current || now - lastTap < 350) {
+            setPivotAt(e.clientX, e.clientY);
+            lastTap = 0;
+          } else {
+            lastTap = now;
+          }
+        }
+      }
+      tap = null;
       if (pointers.size < 2) {
         pinch = 0;
         mid = null;
