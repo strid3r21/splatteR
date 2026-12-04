@@ -32,6 +32,7 @@ from .backends.sharp_video_backend import AUDIO_NAME, MAX_DURATION_S, VIDEO_DIR_
 from .config import settings
 from .models import GpuInfo, SceneRecord, SystemInfo, VlmStatus
 from .storage import SceneStorage
+from .remote import GpuSettings, parse_slot, run_remote
 from .vlm import (
     VlmClient,
     append_floating_overlays_to_ply,
@@ -59,11 +60,13 @@ if not settings.ADMIN_PASSWORD_EXPLICIT:
 settings.ensure_dirs()
 storage = SceneStorage(settings.DATA_DIR)
 user_store = UserStore(settings.DATA_DIR)
+gpu_settings = GpuSettings(settings.DATA_DIR)  # remote GPU nodes + which GPUs may be used
+gpu_settings.start()  # checks the nodes every few seconds
 
-# One single-worker queue PER GPU: a GPU never runs two jobs at once (no OOM), but on a
-# multi-GPU box (e.g. dual 3090) scenes on different GPUs run in parallel.
-_gpu_executors: dict[int, ThreadPoolExecutor] = {}
-_gpu_load: dict[int, int] = {}  # queued + running jobs per GPU
+# One single-worker queue PER GPU slot ("local:N" or "node:<name>:N"): a GPU never runs two
+# jobs at once (no OOM), but jobs on different GPUs (or machines) run in parallel.
+_gpu_executors: dict[str, ThreadPoolExecutor] = {}
+_gpu_load: dict[str, int] = {}  # queued + running jobs per GPU slot
 _queue_lock = threading.Lock()
 # scene_id -> cancel flag, checked at every progress update and by backend subprocess loops
 _cancel_events: dict[str, threading.Event] = {}
@@ -298,7 +301,14 @@ def _run_generation_job_inner(
                 record.vlm_analysis = vlm_meta
                 storage.save(record)
 
-        backend.generate(working_image_path, output_ply, params=run_params)
+        node, gpu_idx = parse_slot(str(record.params.get("gpu_slot") or "local:0"))
+        if node:
+            cfg = gpu_settings.nodes.get(node)
+            if cfg is None:
+                raise RuntimeError(f"The GPU node '{node}' was removed from the settings.")
+            run_remote(cfg, gpu_idx, backend_id, working_image_path, output_ply, run_params, _report_progress)
+        else:
+            backend.generate(working_image_path, output_ply, params=run_params)
 
         if camera_override:
             from .models import CameraPreset
@@ -590,11 +600,11 @@ def system_stats(user: UserRecord = Depends(get_current_user)) -> dict[str, Any]
     """Live GPU / CPU / RAM / disk figures for the monitor overlay, plus what each GPU
     is working on (scene names only for the requesting user's own scenes)."""
     stats = sysstats.collect(settings.CACHE_DIR, settings.DATA_DIR)
-    jobs: dict[int, list[dict[str, Any]]] = {}
+    jobs: dict[str, list[dict[str, Any]]] = {}
     for rec in storage.list_all():
         if rec.status != "running" or rec.id not in _cancel_events:
             continue
-        gpu = int(rec.params.get("gpu_index") or 0)
+        gpu = str(rec.params.get("gpu_slot") or f"local:{int(rec.params.get('gpu_index') or 0)}")
         own = rec.owner == user.username
         jobs.setdefault(gpu, []).append({
             "name": rec.name if own else "another user's scene",
@@ -603,14 +613,23 @@ def system_stats(user: UserRecord = Depends(get_current_user)) -> dict[str, Any]
             "progress": rec.progress,
         })
     for gpu in stats["gpus"]:
-        gpu["jobs"] = jobs.get(gpu["index"], [])
-        gpu["queued"] = max(0, _gpu_load.get(gpu["index"], 0) - len(gpu["jobs"]))
+        gpu["id"] = f"local:{gpu['index']}"
+        gpu["node"] = None
+    for name in list(gpu_settings.nodes):  # remote nodes' GPUs, live
+        remote = gpu_settings.node_stats(name)
+        for g in (remote or {}).get("gpus", []):
+            stats["gpus"].append({**g, "id": f"node:{name}:{g['index']}", "node": name})
+    for gpu in stats["gpus"]:
+        gpu["jobs"] = jobs.get(gpu["id"], [])
+        gpu["queued"] = max(0, _gpu_load.get(gpu["id"], 0) - len(gpu["jobs"]))
+        gpu["enabled"] = gpu["id"] not in gpu_settings.disabled
     return stats
 
 
 @app.get("/api/system", response_model=SystemInfo)
 def system_info(_: UserRecord = Depends(get_current_user)) -> SystemInfo:
-    cuda_available, gpus = detect_gpus()
+    cuda_available, _ = detect_gpus()
+    gpus = [g for g in _gpu_slots() if g.enabled]  # what the upload form may pick from
     vlm_client = VlmClient()
     vlm_models = vlm_client.list_models() if vlm_client.configured else []
     return SystemInfo(
@@ -627,6 +646,57 @@ def system_info(_: UserRecord = Depends(get_current_user)) -> SystemInfo:
         ),
         media_folder=media.root() is not None,
     )
+
+
+class NodeRequest(BaseModel):
+    name: str
+    url: str
+    token: str
+
+
+class GpuEnableRequest(BaseModel):
+    disabled: list[str]
+
+
+def _gpu_admin_view() -> dict[str, Any]:
+    nodes = []
+    for name, cfg in gpu_settings.nodes.items():
+        st = gpu_settings.state.get(name)
+        nodes.append({
+            "name": name, "url": cfg.url, "online": bool(st and st.online), "error": st.error if st else None,
+            "backends": {k: v for k, v in (st.backends if st else {}).items() if v},
+        })
+    return {"slots": [g.model_dump() for g in _gpu_slots()], "nodes": nodes}
+
+
+@app.get("/api/admin/gpus")
+def admin_gpus(_: UserRecord = Depends(require_admin)) -> dict[str, Any]:
+    """Every GPU (this server's and each node's) with its enabled flag, and the nodes."""
+    return _gpu_admin_view()
+
+
+@app.put("/api/admin/gpus")
+def admin_set_gpus(body: GpuEnableRequest, _: UserRecord = Depends(require_admin)) -> dict[str, Any]:
+    """Which GPUs generation may use (Auto picks among the enabled ones)."""
+    gpu_settings.set_disabled(body.disabled)
+    return _gpu_admin_view()
+
+
+@app.post("/api/admin/nodes")
+def admin_add_node(body: NodeRequest, _: UserRecord = Depends(require_admin)) -> dict[str, Any]:
+    """Add (or update) a GPU node: it is contacted first, so a wrong URL / token fails here."""
+    try:
+        gpu_settings.add_node(body.name, body.url, body.token)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return _gpu_admin_view()
+
+
+@app.delete("/api/admin/nodes/{name}")
+def admin_remove_node(name: str, _: UserRecord = Depends(require_admin)) -> dict[str, Any]:
+    if not gpu_settings.remove_node(name):
+        raise HTTPException(status_code=404, detail="No such node.")
+    return _gpu_admin_view()
 
 
 @app.get("/api/media/list")
@@ -721,9 +791,14 @@ def _queue_scene(
         camera=BACKENDS[backend_id].default_camera,
         params=params,
     )
+    gpu = _resolve_slot(params.get("gpu_requested", ""), backend_id)
+    params["gpu_slot"] = gpu
+    params["gpu_index"] = parse_slot(gpu)[1]
+    if parse_slot(gpu)[0]:
+        params["gpu_node"] = parse_slot(gpu)[0]
+    record.params = params
     storage.save(record)
     _cancel_events[scene_id] = threading.Event()
-    gpu = int(params.get("gpu_index", 0))
     with _queue_lock:
         executor = _gpu_executors.get(gpu)
         if executor is None:
@@ -742,20 +817,67 @@ def _queue_scene(
     return record
 
 
-def _resolve_gpu(requested: int) -> int:
-    """A valid GPU index; -1 (Auto) picks the GPU with the fewest queued/running jobs."""
-    _, gpus = detect_gpus()
-    count = max(1, len(gpus))
-    if 0 <= requested < count:
-        return requested
+def _gpu_slots() -> list[GpuInfo]:
+    """Every GPU generation could use: this server's, then each node's."""
+    _, local = detect_gpus()
+    slots = []
+    for g in local:
+        sid = f"local:{g.index}"
+        slots.append(g.model_copy(update={"id": sid, "enabled": sid not in gpu_settings.disabled}))
+    for name in gpu_settings.nodes:
+        st = gpu_settings.state.get(name)
+        for g in (st.gpus if st else []):
+            sid = f"node:{name}:{int(g.get('index', 0))}"
+            slots.append(GpuInfo(
+                index=int(g.get("index", 0)), name=str(g.get("name", "GPU")),
+                total_vram_mb=int(g.get("total_vram_mb") or 0), free_vram_mb=g.get("free_vram_mb"),
+                id=sid, node=name, online=bool(st and st.online), enabled=sid not in gpu_settings.disabled,
+            ))
+    return slots
+
+
+def _requested_gpu(gpu: str, gpu_index: int) -> str:
+    """The form's choice as a slot id ("" = Auto). `gpu_index` is the older numeric field."""
+    gpu = (gpu or "").strip()
+    if gpu and gpu.lower() != "auto":
+        return gpu
+    return f"local:{gpu_index}" if gpu_index >= 0 else ""
+
+
+def _resolve_slot(requested: Any, backend_id: str) -> str:
+    """A usable GPU slot. Auto: the least busy enabled + online GPU, preferring ones with the
+    VRAM the backend recommends and, on a tie, this server's own GPUs."""
+    if isinstance(requested, int):  # scenes from before GPU nodes
+        requested = f"local:{requested}" if requested >= 0 else ""
+    requested = str(requested or "")
+    slots = _gpu_slots()
+    if requested:
+        match = next((g for g in slots if g.id == requested), None)
+        if match is None:
+            raise HTTPException(status_code=400, detail=f"GPU {requested} isn't available.")
+        if not match.online:
+            raise HTTPException(status_code=400, detail=f"GPU node '{match.node}' is offline.")
+        if match.node and not gpu_settings.state.get(match.node, None).backends.get(backend_id, False):
+            raise HTTPException(status_code=400, detail=f"Node '{match.node}' can't run {backend_id}.")
+        return match.id
+    usable = [g for g in slots if g.enabled and g.online and (
+        not g.node or gpu_settings.state[g.node].backends.get(backend_id, False))]
+    if not usable:
+        if not slots:
+            return "local:0"  # no GPUs anywhere (CPU-only server)
+        if not any(g.enabled for g in slots):
+            raise HTTPException(status_code=400, detail="Every GPU is switched off in Settings → GPUs.")
+        raise HTTPException(status_code=400, detail="No enabled GPU is online right now.")
+    need_mb = int(BACKENDS[backend_id].recommended_vram_gb * 1024 * 0.9)
     with _queue_lock:
-        return min(range(count), key=lambda i: (_gpu_load.get(i, 0), i))
+        return min(usable, key=lambda g: (
+            g.total_vram_mb < need_mb, _gpu_load.get(g.id, 0), g.node is not None, g.id)).id
 
 
 def _settings_params(
     seed: int,
     prompt: str,
-    gpu_index: int,
+    gpu_index: str,  # requested GPU slot ("" = Auto); the slot is chosen when queued
     use_vlm: bool,
     vlm_model: str,
     float_overlays: bool,
@@ -768,7 +890,6 @@ def _settings_params(
         "seed": seed,
         "prompt": prompt.strip(),
         "gpu_requested": gpu_index,
-        "gpu_index": _resolve_gpu(gpu_index),
         "use_vlm": use_vlm,
         "vlm_model": vlm_model.strip(),
         "float_overlays": float_overlays,
@@ -790,6 +911,7 @@ async def generate_scene(
     prompt: str = Form(default=""),
     seed: int = Form(default=23),
     gpu_index: int = Form(default=-1),
+    gpu: str = Form(default=""),  # GPU slot id ("local:0", "node:desk:0"); "" = Auto
     use_vlm: bool = Form(default=False),
     vlm_model: str = Form(default=""),
     float_overlays: bool = Form(default=True),
@@ -833,7 +955,7 @@ async def generate_scene(
         image_path.write_bytes(content)
 
     params = _settings_params(
-        seed, prompt, gpu_index, use_vlm, vlm_model, float_overlays,
+        seed, prompt, _requested_gpu(gpu, gpu_index), use_vlm, vlm_model, float_overlays,
         extended_parallax, parallax_strength, parallax_method, overlay_mode,
     )
     return _queue_scene(
@@ -851,7 +973,7 @@ ORBIT_MAX_S = 30.0
 
 
 def _video_params(
-    fps: int, start_s: float, duration_s: float, density: str, focal_35mm: float, gpu_index: int,
+    fps: int, start_s: float, duration_s: float, density: str, focal_35mm: float, gpu_index: str,
     video_mode: str = "3d_video", orbit_frames: int = 48, iterations: int = 5000,
     train_res: int = 960, subject_only: bool = True,
     clean_edges: bool = True, bg_fill: bool = True, stable_depth: bool = True,
@@ -880,7 +1002,6 @@ def _video_params(
         "target_splats": max(20_000, min(1_179_648, int(target_splats))),
         "focal_35mm": max(10.0, min(200.0, float(focal_35mm))),
         "gpu_requested": gpu_index,
-        "gpu_index": _resolve_gpu(gpu_index),
     }
 
 
@@ -925,6 +1046,7 @@ async def generate_video_scene(
     density: str = Form(default="standard"),
     focal_35mm: float = Form(default=28.0),
     gpu_index: int = Form(default=-1),
+    gpu: str = Form(default=""),  # GPU slot id ("local:0", "node:desk:0"); "" = Auto
     video_mode: str = Form(default="3d_video"),
     orbit_frames: int = Form(default=48),
     iterations: int = Form(default=5000),
@@ -964,7 +1086,7 @@ async def generate_video_scene(
                         )
                     fh.write(chunk)
         params = _video_params(
-            fps, start_s, duration_s, density, focal_35mm, gpu_index,
+            fps, start_s, duration_s, density, focal_35mm, _requested_gpu(gpu, gpu_index),
             video_mode, orbit_frames, iterations, train_res, subject_only,
             clean_edges, bg_fill, stable_depth, target_splats, orbit_background,
         )
@@ -987,6 +1109,7 @@ async def retry_scene(
     seed: int = Form(default=23),
     iterations: int = Form(default=5000),
     gpu_index: int = Form(default=-1),
+    gpu: str = Form(default=""),  # GPU slot id ("local:0", "node:desk:0"); "" = Auto
     use_vlm: bool = Form(default=False),
     vlm_model: str = Form(default=""),
     float_overlays: bool = Form(default=True),
@@ -1023,7 +1146,7 @@ async def retry_scene(
         video_path = storage.scene_dir(new_id) / src_video.name
         shutil.copy2(src_video, video_path)
         params = _video_params(
-            fps, start_s, duration_s, density, focal_35mm, gpu_index,
+            fps, start_s, duration_s, density, focal_35mm, _requested_gpu(gpu, gpu_index),
             mode, orbit_frames, iterations, train_res, subject_only,
             clean_edges, bg_fill, stable_depth, target_splats, orbit_background,
         )
@@ -1050,7 +1173,7 @@ async def retry_scene(
     shutil.copy2(src_image, image_path)
 
     params = _settings_params(
-        seed, prompt, gpu_index, use_vlm, vlm_model, float_overlays,
+        seed, prompt, _requested_gpu(gpu, gpu_index), use_vlm, vlm_model, float_overlays,
         extended_parallax, parallax_strength, parallax_method, overlay_mode,
     )
     params["retry_of"] = scene_id

@@ -88,6 +88,22 @@ cd android && ./gradlew assembleSplatter2Release   # Splatter2: app/build/output
 
 Release signing reads `android/keystore.properties` (`storeFile`, `storePassword`, `keyAlias`, `keyPassword`, which is git-ignored) or the `SPLATTER_KEYSTORE_*` environment variables. The CI build uses the repo secrets `SPLATTER_KEYSTORE_B64` and `SPLATTER_KEYSTORE_PASSWORD`. Without them the APK is debug-signed, so it won't update over an installed release build.
 
+## Extra GPUs on other machines (GPU nodes)
+
+Another Linux machine with an NVIDIA GPU can run generations for the server. It runs the same image in **node mode**: the server sends it the photo / video and settings, shows its progress like any other job, and brings the splat (and every other output file) back into the scene. Cancelling works too.
+
+On the GPU machine (needs the NVIDIA driver and the NVIDIA Container Toolkit):
+
+```bash
+export SPLATTER_NODE_TOKEN=$(openssl rand -hex 24)   # note it down
+export SPLATTER_NODE_NAME=desktop
+docker compose -f docker/node-compose.yml up -d      # or: docker run -d --gpus all -p 8790:8790 \
+                                                    #   -e SPLATTER_ROLE=node -e SPLATTER_NODE_TOKEN=... \
+                                                    #   -v splatter-node-cache:/cache ghcr.io/strid3r21/splatter:latest
+```
+
+Then in splatteR (admin): **GPUs** → *Add a GPU node* → `http://<machine IP>:8790` and the token. Its GPUs appear next to the server's. Tick the GPUs generation may use; the upload form's **Target GPU** lists them all, and **Auto** picks the least busy ticked GPU that has the VRAM the method recommends (the server's first on a tie). The node checks the token on every request; keep port 8790 to your LAN. The node downloads model weights into its own cache on first use.
+
 ## Unraid Deployment (Dual RTX 3090 — Auto-Updates via GHCR)
 
 Every push to `main` automatically builds and publishes updated Docker images to GitHub Container Registry:

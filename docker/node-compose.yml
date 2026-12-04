@@ -1,0 +1,32 @@
+# splatteR GPU node: lends this machine's NVIDIA GPU(s) to a splatteR server.
+#
+#   export SPLATTER_NODE_TOKEN=$(openssl rand -hex 24)   # keep it: the server needs it too
+#   docker compose -f docker/node-compose.yml up -d
+#
+# Then on the server: GPUs (admin) -> Add a GPU node -> http://<this machine's IP>:8790 + the token.
+# Needs the NVIDIA driver and the NVIDIA Container Toolkit on this machine.
+services:
+  splatter-node:
+    image: ghcr.io/strid3r21/splatter:latest
+    container_name: splatter-node
+    restart: unless-stopped
+    environment:
+      SPLATTER_ROLE: node
+      SPLATTER_NODE_TOKEN: ${SPLATTER_NODE_TOKEN:?set SPLATTER_NODE_TOKEN}
+      SPLATTER_NODE_NAME: ${SPLATTER_NODE_NAME:-desktop}
+    ports:
+      - "8790:8790"
+    volumes:
+      - splatter-node-cache:/cache   # model weights (downloaded on first use)
+      - splatter-node-data:/data     # jobs in progress
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+volumes:
+  splatter-node-cache:
+  splatter-node-data:

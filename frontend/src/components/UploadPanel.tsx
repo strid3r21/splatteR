@@ -60,7 +60,8 @@ export interface GenerateOptions {
   name: string;
   prompt: string;
   seed: number;
-  gpuIndex: number;
+  /** GPU slot id; "" = Auto */
+  gpu: string;
   useVlm: boolean;
   vlmModel: string;
   floatOverlays: boolean;
@@ -115,7 +116,7 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
   const [sceneName, setSceneName] = useState("");
   const [prompt, setPrompt] = useState("");
   const [seed, setSeed] = useState(23);
-  const [gpuIndex, setGpuIndex] = useState(-1);
+  const [gpu, setGpu] = useState("");
   const [useVlm, setUseVlm] = useState(false);
   const [vlmModel, setVlmModel] = useState("");
   const [subjectOnly, setSubjectOnly] = useState(true);
@@ -151,7 +152,10 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
     setSceneName(retrySource.name);
     setPrompt(typeof p.prompt === "string" ? p.prompt : "");
     setSeed(num(p.seed, 23));
-    setGpuIndex(num(p.gpu_requested, -1));
+    setGpu(
+      typeof p.gpu_requested === "string" ? p.gpu_requested
+        : typeof p.gpu_requested === "number" && p.gpu_requested >= 0 ? `local:${p.gpu_requested}` : ""
+    );
     if (retrySource.kind === "video") {
       setVideoFps(num(p.fps, 24));
       setVideoStart(num(p.start_s, 0));
@@ -296,7 +300,7 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
       name: sceneName.trim(),
       prompt: prompt.trim(),
       seed,
-      gpuIndex,
+      gpu,
       useVlm: Boolean(vlm?.configured && useVlm),
       vlmModel: vlmModel.trim(),
       extendedParallax: selectedBackend === "sharp" && extendedParallax,
@@ -818,15 +822,12 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
       {gpus.length > 1 && (
         <div className="field-group" style={{ marginTop: 10 }}>
           <label htmlFor="gpu-select">Target GPU</label>
-          <select
-            id="gpu-select"
-            value={gpuIndex}
-            onChange={(e) => setGpuIndex(Number(e.target.value))}
-          >
-            <option value={-1}>Auto (least busy GPU)</option>
+          <select id="gpu-select" value={gpu} onChange={(e) => setGpu(e.target.value)}>
+            <option value="">Auto (least busy GPU)</option>
             {gpus.map((g) => (
-              <option key={g.index} value={g.index}>
-                GPU {g.index}: {g.name} ({(g.total_vram_mb / 1024).toFixed(0)} GB)
+              <option key={g.id} value={g.id} disabled={g.online === false}>
+                {g.node ? `${g.node}` : "Server"} · GPU {g.index}: {g.name.replace(/^NVIDIA (GeForce )?/, "")} (
+                {(g.total_vram_mb / 1024).toFixed(0)} GB){g.online === false ? " · offline" : ""}
               </option>
             ))}
           </select>

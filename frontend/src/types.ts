@@ -22,6 +22,24 @@ export interface GpuInfo {
   name: string;
   total_vram_mb: number;
   free_vram_mb?: number | null;
+  /** "local:N" (the server) or "node:<name>:N" (a remote GPU node) */
+  id: string;
+  node?: string | null;
+  online?: boolean;
+  enabled?: boolean;
+}
+
+export interface GpuNode {
+  name: string;
+  url: string;
+  online: boolean;
+  error?: string | null;
+  backends: Record<string, boolean>;
+}
+
+export interface GpuAdminView {
+  slots: GpuInfo[];
+  nodes: GpuNode[];
 }
 
 export interface VlmStatus {

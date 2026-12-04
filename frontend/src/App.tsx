@@ -30,6 +30,7 @@ import {
   retryScene,
 } from "./api";
 import { AdminUsersModal } from "./components/AdminUsersModal";
+import { GpuSettingsModal } from "./components/GpuSettingsModal";
 import { GalleryPanel } from "./components/GalleryPanel";
 import { LoginScreen } from "./components/LoginScreen";
 import { LockScreen, PinSettingsModal } from "./components/AppLock";
@@ -47,6 +48,7 @@ export const App: React.FC = () => {
   const [authChecked, setAuthChecked] = useState(false);
   const [user, setUser] = useState<UserInfo | null>(null);
   const [showUsersModal, setShowUsersModal] = useState(false);
+  const [showGpuModal, setShowGpuModal] = useState(false);
   const [showGallery, setShowGallery] = useState(false);
   // App lock: hide everything until the user's PIN is entered (phones / headsets)
   const [locked, setLocked] = useState(false);
@@ -215,7 +217,7 @@ export const App: React.FC = () => {
     name: opts.name,
     prompt: opts.prompt,
     seed: opts.seed,
-    gpuIndex: opts.gpuIndex,
+    gpu: opts.gpu,
     useVlm: opts.useVlm,
     vlmModel: opts.vlmModel,
     floatOverlays: opts.floatOverlays,
@@ -246,7 +248,7 @@ export const App: React.FC = () => {
     const file = opts.file;
     if (opts.isVideo) {
       await submitScene(
-        () => generateVideoScene(file, { ...opts.video, name: opts.name, gpuIndex: opts.gpuIndex }, opts.mediaPath),
+        () => generateVideoScene(file, { ...opts.video, name: opts.name, gpu: opts.gpu }, opts.mediaPath),
         "Failed to start 3D video generation."
       );
       return;
@@ -262,7 +264,7 @@ export const App: React.FC = () => {
       () =>
         retryScene(sourceId, {
           ...settingsFrom(opts),
-          video: opts.isVideo ? { ...opts.video, gpuIndex: opts.gpuIndex } : undefined,
+          video: opts.isVideo ? { ...opts.video, gpu: opts.gpu } : undefined,
         }),
       "Failed to start retry."
     );
@@ -515,6 +517,13 @@ export const App: React.FC = () => {
             </button>
           )}
 
+          {user.role === "admin" && (
+            <button className="secondary-btn" onClick={() => setShowGpuModal(true)} title="GPUs and remote GPU nodes">
+              <Cpu size={14} />
+              <span>GPUs</span>
+            </button>
+          )}
+
           <button
             className={`secondary-btn ${user.pin_enabled ? "active" : ""}`}
             onClick={() => setShowPinModal(true)}
@@ -676,6 +685,12 @@ export const App: React.FC = () => {
         />
       )}
 
+      {showGpuModal && (
+        <GpuSettingsModal
+          onClose={() => setShowGpuModal(false)}
+          onChanged={() => void fetchSystemInfo().then(setSystem).catch(() => {})}
+        />
+      )}
       {showUsersModal && (
         <AdminUsersModal
           currentUsername={user.username}

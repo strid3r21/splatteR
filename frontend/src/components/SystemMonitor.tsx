@@ -11,6 +11,9 @@ interface GpuJob {
 
 interface GpuStat {
   index: number;
+  id?: string;
+  node?: string | null;
+  enabled?: boolean;
   name: string;
   util_pct: number;
   mem_used_mb: number;
@@ -87,7 +90,7 @@ export const SystemMonitor: React.FC<{ onClose: () => void }> = ({ onClose }) =>
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
           const s: Stats = await res.json();
           if (!alive) return;
-          s.gpus.forEach((g) => push(`gpu${g.index}`, g.util_pct));
+          s.gpus.forEach((g) => push(`gpu:${g.id ?? g.index}`, g.util_pct));
           push("cpu", s.cpu.pct);
           setStats(s);
           setError(null);
@@ -129,13 +132,16 @@ export const SystemMonitor: React.FC<{ onClose: () => void }> = ({ onClose }) =>
               g.fan_pct != null ? `fan ${g.fan_pct.toFixed(0)}%` : null,
             ].filter(Boolean);
             return (
-              <div className="mon-section" key={g.index}>
+              <div className="mon-section" key={g.id ?? g.index}>
                 <div className="mon-title">
-                  <span>GPU {g.index}</span>
+                  <span>
+                    {g.node ? `${g.node} · ` : ""}GPU {g.index}
+                    {g.enabled === false ? " (off)" : ""}
+                  </span>
                   <span className="mon-sub">{g.name.replace(/^NVIDIA (GeForce )?/, "")}</span>
                 </div>
                 <Bar label="Load" pct={g.util_pct} text={`${g.util_pct.toFixed(0)}%`} />
-                <Spark values={history.current[`gpu${g.index}`] ?? []} />
+                <Spark values={history.current[`gpu:${g.id ?? g.index}`] ?? []} />
                 <Bar
                   label="VRAM"
                   pct={memPct}

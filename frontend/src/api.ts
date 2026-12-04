@@ -1,4 +1,4 @@
-import type { SceneRecord, SystemInfo, UserInfo } from "./types";
+import type { GpuAdminView, SceneRecord, SystemInfo, UserInfo } from "./types";
 
 async function parseError(res: Response): Promise<string> {
   try {
@@ -52,6 +52,38 @@ export async function verifyPin(pin: string): Promise<{ result: "ok" | "wrong" |
 
 export async function logout(): Promise<void> {
   await fetch("/api/auth/logout", { method: "POST" });
+}
+
+export async function adminGpus(): Promise<GpuAdminView> {
+  const res = await fetch("/api/admin/gpus");
+  if (!res.ok) throw new Error(await parseError(res));
+  return res.json();
+}
+
+export async function adminSetDisabledGpus(disabled: string[]): Promise<GpuAdminView> {
+  const res = await fetch("/api/admin/gpus", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ disabled }),
+  });
+  if (!res.ok) throw new Error(await parseError(res));
+  return res.json();
+}
+
+export async function adminAddNode(name: string, url: string, token: string): Promise<GpuAdminView> {
+  const res = await fetch("/api/admin/nodes", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name, url, token }),
+  });
+  if (!res.ok) throw new Error(await parseError(res));
+  return res.json();
+}
+
+export async function adminRemoveNode(name: string): Promise<GpuAdminView> {
+  const res = await fetch(`/api/admin/nodes/${encodeURIComponent(name)}`, { method: "DELETE" });
+  if (!res.ok) throw new Error(await parseError(res));
+  return res.json();
 }
 
 export async function adminListUsers(): Promise<UserInfo[]> {
@@ -113,7 +145,8 @@ export interface SceneSettings {
   name?: string;
   prompt?: string;
   seed?: number;
-  gpuIndex?: number;
+  /** GPU slot id ("local:0", "node:desk:0"); empty = Auto */
+  gpu?: string;
   useVlm?: boolean;
   vlmModel?: string;
   floatOverlays?: boolean;
@@ -128,7 +161,7 @@ function appendSettings(form: FormData, opts: SceneSettings): void {
   if (opts.name) form.append("name", opts.name);
   if (opts.prompt) form.append("prompt", opts.prompt);
   if (opts.seed !== undefined) form.append("seed", String(opts.seed));
-  if (opts.gpuIndex !== undefined) form.append("gpu_index", String(opts.gpuIndex));
+  if (opts.gpu) form.append("gpu", opts.gpu);
   if (opts.useVlm !== undefined) form.append("use_vlm", String(opts.useVlm));
   if (opts.vlmModel) form.append("vlm_model", opts.vlmModel);
   if (opts.floatOverlays !== undefined) form.append("float_overlays", String(opts.floatOverlays));
@@ -162,7 +195,8 @@ export interface VideoSettings {
   /** Splats per frame when density is "custom" (20k - 1,179,648) */
   targetSplats?: number;
   focal35mm: number;
-  gpuIndex?: number;
+  /** GPU slot id ("local:0", "node:desk:0"); empty = Auto */
+  gpu?: string;
   /** "3d_video" = per-frame playback; "orbit" = orbit video -> one 3D scene */
   mode?: "3d_video" | "orbit";
   orbitFrames?: number;
@@ -184,7 +218,7 @@ function appendVideoSettings(form: FormData, v: VideoSettings): void {
   form.append("density", v.density);
   if (v.density === "custom" && v.targetSplats) form.append("target_splats", String(Math.round(v.targetSplats)));
   form.append("focal_35mm", String(v.focal35mm));
-  if (v.gpuIndex !== undefined) form.append("gpu_index", String(v.gpuIndex));
+  if (v.gpu) form.append("gpu", v.gpu);
   if (v.mode) {
     form.set("video_mode", v.mode);
     if (v.mode === "orbit") {

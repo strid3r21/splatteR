@@ -34,6 +34,11 @@ class GpuInfo(BaseModel):
     name: str
     total_vram_mb: int
     free_vram_mb: int | None = None
+    # "local:N" (this server) or "node:<name>:N" (a remote GPU node)
+    id: str = ""
+    node: str | None = None
+    online: bool = True
+    enabled: bool = True
 
 
 class VlmStatus(BaseModel):

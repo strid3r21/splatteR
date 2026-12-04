@@ -132,12 +132,15 @@ RUN pip install -r backend/requirements.txt
 
 COPY backend/ ./backend/
 COPY --from=frontend-builder /frontend/dist ./frontend_dist/
+COPY docker/entry.sh ./entry.sh
 
 # Build-time sanity check of the app's Python deps
-RUN python -c "import torch, gsplat, vggt, timm, cv2, plyfile; assert torch.__version__.startswith('2.8.0'), torch.__version__; from backend.app.backends import BACKENDS; print('torch', torch.__version__, 'backends', sorted(BACKENDS))"
+RUN python -c "import torch, gsplat, vggt, timm, cv2, plyfile; assert torch.__version__.startswith('2.8.0'), torch.__version__; from backend.app.backends import BACKENDS; import backend.app.node; print('torch', torch.__version__, 'backends', sorted(BACKENDS))"
 
 RUN mkdir -p /data /cache
 
-EXPOSE 8080
+# 8080: the app. 8790: GPU node mode (SPLATTER_ROLE=node), for lending this machine's GPUs
+# to another splatteR server.
+EXPOSE 8080 8790
 
-CMD ["uvicorn", "backend.app.main:app", "--host", "0.0.0.0", "--port", "8080"]
+CMD ["/app/entry.sh"]
