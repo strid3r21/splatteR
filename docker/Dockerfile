@@ -133,9 +133,13 @@ RUN pip install -r backend/requirements.txt
 COPY backend/ ./backend/
 COPY --from=frontend-builder /frontend/dist ./frontend_dist/
 COPY docker/entry.sh ./entry.sh
+COPY docker/smoke.py ./docker/smoke.py
 
 # Build-time sanity check of the app's Python deps
 RUN python -c "import torch, gsplat, vggt, timm, cv2, plyfile; assert torch.__version__.startswith('2.8.0'), torch.__version__; from backend.app.backends import BACKENDS; import backend.app.node; print('torch', torch.__version__, 'backends', sorted(BACKENDS))"
+
+# ...and one real request through the app (fails the build if every request would 500)
+RUN python docker/smoke.py && rm -rf /tmp/splatter-smoke
 
 RUN mkdir -p /data /cache
 

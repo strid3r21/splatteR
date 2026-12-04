@@ -1,4 +1,6 @@
-fastapi>=0.115.0
+# <0.141: newer FastAPI adds an OpenTelemetry hook that breaks against the older
+# opentelemetry-api other packages in the image pin (500 on every request)
+fastapi>=0.115.0,<0.141
 uvicorn[standard]>=0.32.0
 python-multipart>=0.0.12
 pydantic>=2.9.0
