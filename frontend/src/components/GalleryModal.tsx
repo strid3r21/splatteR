@@ -33,7 +33,10 @@ interface GalleryModalProps {
   selectedSceneId: string | null;
   compareIds: string[];
   onClose: () => void;
-  onOpen: (scene: SceneRecord) => void;
+  /** opened scene + the visible list (in its current filter / sort order) for next / previous */
+  onOpen: (scene: SceneRecord, ids: string[]) => void;
+  /** scroll this scene's card into view when the gallery opens */
+  focusId?: string | null;
   onToggleCompare: (scene: SceneRecord) => void;
   onRetry: (scene: SceneRecord) => void;
   onDelete: (sceneIds: string[]) => Promise<void>;
@@ -63,6 +66,7 @@ export const GalleryModal: React.FC<GalleryModalProps> = ({
   onRetry,
   onDelete,
   onUpdate,
+  focusId,
 }) => {
   // Filters/sort are remembered per browser
   const saved = useMemo(() => {
@@ -96,6 +100,19 @@ export const GalleryModal: React.FC<GalleryModalProps> = ({
       searchRef.current?.focus();
     }
   }, []);
+  // Coming back from a scene: show its card
+  useEffect(() => {
+    if (!focusId) return;
+    const t = window.setTimeout(() => {
+      const el = document.querySelector(`[data-gallery-id="${focusId}"]`);
+      el?.scrollIntoView({ block: "center" });
+      el?.classList.add("returned");
+      window.setTimeout(() => el?.classList.remove("returned"), 1200);
+    }, 30);
+    return () => window.clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // Tapping anything else (filters, sort, cards) puts the keyboard away
   const dropSearchFocus = (e: React.PointerEvent) => {
     if (e.target !== searchRef.current && document.activeElement === searchRef.current) searchRef.current?.blur();
@@ -336,7 +353,8 @@ export const GalleryModal: React.FC<GalleryModalProps> = ({
                 <div
                   key={s.id}
                   className={`gm-card ${s.id === selectedSceneId ? "active" : ""} ${isPicked ? "picked" : ""}`}
-                  onClick={() => (selecting ? togglePick(s.id) : onOpen(s))}
+                  data-gallery-id={s.id}
+                  onClick={() => (selecting ? togglePick(s.id) : onOpen(s, visible.map((v) => v.id)))}
                 >
                   <div className="gm-thumb">
                     {s.image_url ? <img src={s.image_url} alt="" loading="lazy" /> : <span className="ply-badge">.PLY</span>}

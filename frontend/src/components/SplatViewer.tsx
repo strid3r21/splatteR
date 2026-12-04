@@ -34,20 +34,28 @@ interface SplatViewerProps {
   onEdit?: (scene: SceneRecord) => void;
   /** unload the splat (show nothing) */
   onClose?: () => void;
+  /** the list this scene was opened from (next / previous in the native viewers) */
+  siblings?: SceneRecord[];
 }
 
-/** Android app: hand the splat to the native GPU-sorted viewer. */
-function openNative(scene: SceneRecord) {
-  const cam = scene.camera ?? ({} as any);
-  const url = new URL(scene.ply_url!.replace(/splat\.ply$/, "splat.sv16"), window.location.href).href;
-  (window as any).SplatterApp.openNativeViewer(
-    JSON.stringify({
-      url,
+/** Android app: hand the splat (and the list it's in, for next / previous) to the native
+ *  GPU-sorted viewer. On a Quest that opens in VR unless `flat`. */
+function openNative(scene: SceneRecord, siblings: SceneRecord[] | undefined, flat = false) {
+  const photo = (s: SceneRecord) => s.status === "completed" && s.ply_url && (s.kind ?? "image") !== "video";
+  const list = (siblings ?? []).filter(photo);
+  if (!list.some((s) => s.id === scene.id)) list.splice(0, list.length, scene);
+  const item = (s: SceneRecord) => {
+    const cam = s.camera ?? ({} as any);
+    return {
+      url: new URL(s.ply_url!.replace(/splat\.ply$/, "splat.sv16"), window.location.href).href,
       pos: cam.initial_position ?? [0, 0, -0.5],
       look: cam.initial_look_at ?? [0, 0, 2.5],
       up: cam.camera_up ?? [0, -1, 0],
       maxDist: cam.max_distance ?? 0,
-    })
+    };
+  };
+  (window as any).SplatterApp.openNativeViewer(
+    JSON.stringify({ kind: "photo", items: list.map(item), index: list.findIndex((s) => s.id === scene.id), flat })
   );
 }
 
@@ -73,7 +81,7 @@ function matchUpIndex(up: [number, number, number] | undefined): number {
   return idx >= 0 ? idx : 0;
 }
 
-export const SplatViewer: React.FC<SplatViewerProps> = ({ scene, onCancel, onRetry, onEdit, onClose }) => {
+export const SplatViewer: React.FC<SplatViewerProps> = ({ scene, onCancel, onRetry, onEdit, onClose, siblings }) => {
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const mountRef = useRef<HTMLDivElement | null>(null);
   const viewerRef = useRef<any>(null);
@@ -525,13 +533,23 @@ export const SplatViewer: React.FC<SplatViewerProps> = ({ scene, onCancel, onRet
       {/* Bottom Floating Toolbar */}
       {scene && scene.status === "completed" && (
         <div className="viewer-toolbar">
+          {scene.ply_url && (window as any).SplatterApp?.headset?.() && (
+            <button
+              className="toolbar-btn"
+              onClick={() => openNative(scene, siblings, true)}
+              title="Open in the app's native viewer in this window: GPU-sorted, full quality, smooth"
+            >
+              <Rocket size={15} />
+              <span>Smooth</span>
+            </button>
+          )}
           {scene.ply_url && (window as any).SplatterApp?.nativeViewer?.() && (
             <button
               className="toolbar-btn active"
-              onClick={() => openNative(scene)}
+              onClick={() => openNative(scene, siblings)}
               title={
                 (window as any).SplatterApp?.headset?.()
-                  ? "View in VR (native, full quality): left stick move, right stick turn / up-down, A/X reset, B/Y exit"
+                  ? "View in VR (native, full quality): left stick move, right stick turn / up-down, triggers next / previous, A/X reset, B/Y exit"
                   : "Open in the app's native viewer: GPU-sorted, full quality, smooth"
               }
             >

@@ -36,6 +36,8 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import java.io.File
+import java.nio.ByteBuffer
 
 /**
  * splatteR for Android: the server's web app in a WebView, plus what a browser tab
@@ -150,37 +152,117 @@ class MainActivity : Activity() {
 
     private var launchingViewer = false
 
-    /** Quest: download the splat (with a progress dialog), then go immersive. */
-    private fun openInVr(url: String, camera: FloatArray) {
+    /** A cancellable progress dialog; returns (set text, is-cancelled, dismiss). */
+    private fun progressDialog(title: String): Triple<(String) -> Unit, () -> Boolean, () -> Unit> {
         var cancelled = false
         val text = TextView(this).apply {
             val pad = (20 * resources.displayMetrics.density).toInt()
             setPadding(pad, pad, pad, pad)
-            text = "Loading splat..."
+            text = "Loading..."
         }
         val dlg = AlertDialog.Builder(this)
-            .setTitle("Opening in VR")
+            .setTitle(title)
             .setView(text)
             .setNegativeButton("Cancel") { _, _ -> cancelled = true }
             .setOnCancelListener { cancelled = true }
             .show()
+        return Triple({ msg -> runOnUiThread { text.text = msg } }, { cancelled }, { runOnUiThread { dlg.dismiss() } })
+    }
+
+    /** Quest: download the photo splat, then go immersive (triggers step through `items`). */
+    private fun openPhotosInVr(items: List<SplatViewerActivity.Item>, index: Int) {
+        val (say, cancelled, dismiss) = progressDialog("Opening in VR")
         Thread {
             try {
-                val (buf, size) = SplatDownload.fetch(url, { cancelled }) { pct ->
-                    runOnUiThread { text.text = "Loading splat... $pct%" }
-                }
+                val item = items[index]
+                val (buf, size) = SplatDownload.fetch(item.url, cancelled) { pct -> say("Loading splat... $pct%") }
+                dismiss()
+                val xrItems = items.map { SplatXrActivity.PhotoItem(it.url, it.pos + it.look + it.up) }
                 runOnUiThread {
-                    dlg.dismiss()
-                    if (cancelled) return@runOnUiThread
+                    if (cancelled()) return@runOnUiThread
                     launchingViewer = true
-                    SplatXrActivity.start(this, SplatXrActivity.Scene(buf, size, camera))
+                    SplatXrActivity.start(this, SplatXrActivity.Photo(xrItems, index, buf, size))
                 }
             } catch (_: SplatDownload.Cancelled) {
+                dismiss()
             } catch (e: Exception) {
-                runOnUiThread {
-                    dlg.dismiss()
-                    Toast.makeText(this, "Could not load the splat: ${e.message}", Toast.LENGTH_LONG).show()
+                dismiss()
+                runOnUiThread { Toast.makeText(this, "Could not load the splat: ${e.message}", Toast.LENGTH_LONG).show() }
+            }
+        }.start()
+    }
+
+    /** Quest: download a 3D video (every frame, the static scene and the sound), then go immersive. */
+    private fun openVideoInVr(manifestUrl: String) {
+        val (say, cancelled, dismiss) = progressDialog("Opening 3D video in VR")
+        Thread {
+            try {
+                val base = manifestUrl.substringBeforeLast('/') + "/"
+                val (mbuf, msize) = SplatDownload.fetch(manifestUrl, cancelled) {}
+                val bytes = ByteArray(msize).also { mbuf.get(it) }
+                val man = org.json.JSONObject(String(bytes, Charsets.UTF_8))
+                val names = man.getJSONArray("frames")
+                val n = names.length()
+                val counts = man.optJSONArray("splat_counts")
+                var total = 0L
+                for (k in 0 until n) total += 32 + 16L * (counts?.optLong(k) ?: 0L)
+                if (total > 2_500_000_000L) throw RuntimeException("this video is too big for the headset (${total / 1_000_000} MB)")
+                val staticName = man.optString("static", "")
+                val staticBuf = if (staticName.isNotEmpty()) SplatDownload.fetch(base + staticName, cancelled) {}.first else null
+                // frames, a few at a time
+                val frames = arrayOfNulls<ByteBuffer>(n)
+                val next = java.util.concurrent.atomic.AtomicInteger(0)
+                val done = java.util.concurrent.atomic.AtomicInteger(0)
+                var failure: Exception? = null
+                val workers = (0 until 6).map {
+                    Thread {
+                        try {
+                            while (failure == null && !cancelled()) {
+                                val k = next.getAndIncrement()
+                                if (k >= n) break
+                                frames[k] = SplatDownload.fetch(base + names.getString(k), cancelled) {}.first
+                                val d = done.incrementAndGet()
+                                if (d % 4 == 0 || d == n) say("Loading frames $d / $n")
+                            }
+                        } catch (e: Exception) {
+                            failure = e
+                        }
+                    }.apply { start() }
                 }
+                workers.forEach { it.join() }
+                failure?.let { throw it }
+                if (cancelled()) throw SplatDownload.Cancelled()
+                // the clip's sound, if it has one
+                val audioName = man.optString("audio", "")
+                val audioFile = if (audioName.isNotEmpty()) {
+                    say("Loading sound...")
+                    try {
+                        val (abuf, asize) = SplatDownload.fetch(base + audioName, cancelled) {}
+                        File(cacheDir, "vr-audio.m4a").apply {
+                            outputStream().channel.use { ch -> abuf.limit(asize); ch.write(abuf) }
+                        }
+                    } catch (e: SplatDownload.Cancelled) {
+                        throw e
+                    } catch (_: Exception) {
+                        null
+                    }
+                } else null
+                dismiss()
+                val lsMin = man.optDouble("log_scale_min", -10.0).toFloat()
+                val lsMax = man.optDouble("log_scale_max", 3.0).toFloat()
+                val scene = SplatXrActivity.Video(
+                    frames.map { it!! }.toTypedArray(), staticBuf, man.optDouble("fps", 24.0).toFloat(),
+                    lsMin, lsMax - lsMin, audioFile,
+                )
+                runOnUiThread {
+                    launchingViewer = true
+                    SplatXrActivity.start(this, scene)
+                }
+            } catch (_: SplatDownload.Cancelled) {
+                dismiss()
+            } catch (e: Exception) {
+                dismiss()
+                runOnUiThread { Toast.makeText(this, "Could not load the 3D video: ${e.message}", Toast.LENGTH_LONG).show() }
             }
         }.start()
     }
@@ -291,30 +373,44 @@ class MainActivity : Activity() {
             if (!BuildConfig.NATIVE_VIEWER) return@runOnUiThread
             try {
                 val o = org.json.JSONObject(json)
-                fun vec(k: String): FloatArray? = o.optJSONArray(k)?.takeIf { it.length() == 3 }?.let { a ->
-                    FloatArray(3) { a.getDouble(it).toFloat() }
-                }
-                val url = o.getString("url")
                 val home = Uri.parse(prefs.getString(KEY_SERVER, "") ?: "")
-                val target = Uri.parse(url)
-                if (target.host != home.host || target.port != home.port) return@runOnUiThread
-                if (SplatXrActivity.isHeadset()) {
-                    val cam = (vec("pos") ?: floatArrayOf(0f, 0f, -0.5f)) +
-                        (vec("look") ?: floatArrayOf(0f, 0f, 2.5f)) + (vec("up") ?: floatArrayOf(0f, -1f, 0f))
-                    openInVr(url, cam)
+                fun sameServer(url: String): Boolean {
+                    val t = Uri.parse(url)
+                    return t.host == home.host && t.port == home.port
+                }
+                if (o.optString("kind") == "video") {
+                    val url = o.getString("url")
+                    if (sameServer(url) && SplatXrActivity.isHeadset()) openVideoInVr(url)
+                    return@runOnUiThread
+                }
+                // photos: {items: [{url, pos, look, up, maxDist}], index} (or one {url, pos, ...})
+                val arr = o.optJSONArray("items") ?: org.json.JSONArray().put(o)
+                val items = (0 until arr.length()).map { k -> photoItem(arr.getJSONObject(k)) }.filter { sameServer(it.url) }
+                if (items.isEmpty()) return@runOnUiThread
+                val index = o.optInt("index", 0).coerceIn(0, items.size - 1)
+                if (SplatXrActivity.isHeadset() && !o.optBoolean("flat", false)) {
+                    openPhotosInVr(items, index)
                     return@runOnUiThread
                 }
                 launchingViewer = true
-                startActivity(
-                    SplatViewerActivity.intent(
-                        this@MainActivity, url, vec("pos"), vec("look"), vec("up"), o.optDouble("maxDist", 0.0).toFloat()
-                    )
-                )
+                startActivity(SplatViewerActivity.intent(this@MainActivity, items, index))
             } catch (e: Exception) {
                 launchingViewer = false
                 Toast.makeText(this@MainActivity, "Could not open the viewer: ${e.message}", Toast.LENGTH_LONG).show()
             }
         }
+    }
+
+    private fun photoItem(o: org.json.JSONObject): SplatViewerActivity.Item {
+        fun vec(k: String, def: FloatArray): FloatArray =
+            o.optJSONArray(k)?.takeIf { it.length() == 3 }?.let { a -> FloatArray(3) { a.getDouble(it).toFloat() } } ?: def
+        return SplatViewerActivity.Item(
+            o.getString("url"),
+            vec("pos", floatArrayOf(0f, 0f, -0.5f)),
+            vec("look", floatArrayOf(0f, 0f, 2.5f)),
+            vec("up", floatArrayOf(0f, -1f, 0f)),
+            o.optDouble("maxDist", 0.0).toFloat(),
+        )
     }
 
     // ---------- navigation ----------

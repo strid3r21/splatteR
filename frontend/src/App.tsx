@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   Box,
+  ChevronLeft,
+  ChevronRight,
   Cpu,
   FileUp,
   Lock,
@@ -95,6 +97,10 @@ export const App: React.FC = () => {
   const [selectedBackend, setSelectedBackend] = useState<string>("sharp");
   const [scenes, setScenes] = useState<SceneRecord[]>([]);
   const [selectedSceneId, setSelectedSceneId] = useState<string | null>(null);
+  // Where the open scene came from: the arrows step through that list, and closing the
+  // viewer (× or the Android back button) goes back there, scrolled to the scene.
+  const [browse, setBrowse] = useState<{ ids: string[]; from: "modal" | "drawer" } | null>(null);
+  const [galleryFocusId, setGalleryFocusId] = useState<string | null>(null);
   // Up to two completed splat scenes picked for the side-by-side compare view
   const [compareIds, setCompareIds] = useState<string[]>([]);
   const toggleCompare = (scene: SceneRecord) =>
@@ -155,10 +161,15 @@ export const App: React.FC = () => {
 
   const loadWorkspace = useCallback(async () => {
     try {
-      const [sys, list] = await Promise.all([fetchSystemInfo(), fetchScenes()]);
-      setSystem(sys);
-      setSelectedBackend(sys.default_backend);
-      setScenes(list);
+      // the gallery doesn't need system info: show it even if that request fails
+      const [sysRes, listRes] = await Promise.allSettled([fetchSystemInfo(), fetchScenes()]);
+      if (listRes.status === "fulfilled") setScenes(listRes.value);
+      if (sysRes.status === "fulfilled") {
+        setSystem(sysRes.value);
+        setSelectedBackend(sysRes.value.default_backend);
+      }
+      const failed = [sysRes, listRes].find((r) => r.status === "rejected") as PromiseRejectedResult | undefined;
+      if (failed) throw failed.reason;
       // Nothing is loaded until a scene is picked (big splats take a while on phones)
       setSelectedSceneId(null);
     } catch (err: any) {
@@ -326,6 +337,67 @@ export const App: React.FC = () => {
     }
   };
 
+  /** Open a scene for viewing, remembering the list it was picked from. */
+  const openScene = (id: string, from: "modal" | "drawer", ids: string[]) => {
+    const wasOpen = selectedSceneId !== null;
+    setSelectedSceneId(id);
+    setBrowse({ ids, from });
+    setEditingId(null);
+    if (compareScenes) setCompareIds([]);
+    // one history entry per viewing session: Back closes the viewer
+    if (!wasOpen || !window.history.state?.splatScene) window.history.pushState({ splatScene: id }, "");
+    else window.history.replaceState({ splatScene: id }, "");
+  };
+
+  /** Close the viewer and return to where the scene was picked, scrolled to it. */
+  const selectedIdRef = useRef<string | null>(null);
+  selectedIdRef.current = selectedSceneId;
+  const closeViewer = useCallback(() => {
+    const id = selectedIdRef.current;
+    if (!id) return;
+    setSelectedSceneId(null);
+    setGalleryFocusId(id);
+    if (browse?.from === "modal") setShowGallery(true);
+    else if (browse?.from === "drawer" && window.matchMedia("(max-width: 768px)").matches) setSidebarOpen(true);
+  }, [browse]);
+
+  // the × buttons: leave through history so Back and × behave the same
+  const requestCloseViewer = () => {
+    if (window.history.state?.splatScene) window.history.back();
+    else closeViewer();
+  };
+
+  useEffect(() => {
+    const onPop = () => closeViewer();
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, [closeViewer]);
+
+  // scroll the sidebar's list to the scene we came back from
+  useEffect(() => {
+    if (!galleryFocusId || showGallery) return;
+    const t = window.setTimeout(() => {
+      document.querySelector(`[data-scene-id="${galleryFocusId}"]`)?.scrollIntoView({ block: "center" });
+    }, 50);
+    return () => window.clearTimeout(t);
+  }, [galleryFocusId, showGallery, sidebarOpen]);
+
+  /** Next / previous scene in the list it was opened from (finished ones only). */
+  const stepScene = (dir: 1 | -1) => {
+    if (!browse || !selectedSceneId) return;
+    const ok = (id: string) => {
+      const s = scenes.find((x) => x.id === id);
+      return Boolean(s && s.status === "completed" && (s.ply_url || s.video_url));
+    };
+    const list = browse.ids.filter((id) => ok(id) || id === selectedSceneId);
+    const i = list.indexOf(selectedSceneId);
+    if (i < 0 || list.length < 2) return;
+    const next = list[(i + dir + list.length) % list.length];
+    setSelectedSceneId(next);
+    setEditingId(null);
+    window.history.replaceState({ splatScene: next }, "");
+  };
+
   const handleLogout = async () => {
     await logout();
     setUser(null);
@@ -489,10 +561,12 @@ export const App: React.FC = () => {
               onSelect={(s) => {
                 // tapping the scene that's open closes it
                 const closing = selectedSceneId === s.id && !compareScenes;
-                setSelectedSceneId(closing ? null : s.id);
-                if (compareScenes) setCompareIds([]); // picking a scene leaves compare view
-                setEditingId(null);
-                if (!closing) closeDrawerOnMobile();
+                if (closing) {
+                  requestCloseViewer();
+                  return;
+                }
+                openScene(s.id, "drawer", scenes.map((x) => x.id));
+                closeDrawerOnMobile();
               }}
               onDelete={(id) => void handleDelete(id)}
               onCancel={(id) => void handleCancel(id)}
@@ -538,18 +612,29 @@ export const App: React.FC = () => {
           ) : selectedScene?.kind === "video" &&
           selectedScene.status === "completed" &&
           selectedScene.video_url ? (
-            <VideoSplatPlayer key={selectedScene.id} scene={selectedScene} onClose={() => setSelectedSceneId(null)} />
+            <VideoSplatPlayer key={selectedScene.id} scene={selectedScene} onClose={requestCloseViewer} />
           ) : (
             <SplatViewer
               scene={selectedScene}
               onCancel={(id) => void handleCancel(id)}
               onRetry={handleStartRetry}
-              onClose={() => setSelectedSceneId(null)}
+              onClose={requestCloseViewer}
+              siblings={(browse?.ids ?? []).map((id) => scenes.find((x) => x.id === id)).filter((x): x is SceneRecord => Boolean(x))}
               onEdit={(s) => {
                 setEditingId(s.id);
                 closeDrawerOnMobile();
               }}
             />
+          )}
+          {selectedScene && !editingScene && !compareScenes && browse && browse.ids.length > 1 && (
+            <>
+              <button type="button" className="scene-step prev" onClick={() => stepScene(-1)} title="Previous splat">
+                <ChevronLeft size={26} />
+              </button>
+              <button type="button" className="scene-step next" onClick={() => stepScene(1)} title="Next splat">
+                <ChevronRight size={26} />
+              </button>
+            </>
           )}
         </main>
       </div>
@@ -563,11 +648,10 @@ export const App: React.FC = () => {
           selectedSceneId={selectedSceneId}
           compareIds={compareIds}
           onClose={() => setShowGallery(false)}
-          onOpen={(s) => {
-            setSelectedSceneId(s.id);
-            if (compareScenes) setCompareIds([]);
+          focusId={galleryFocusId}
+          onOpen={(s, ids) => {
+            openScene(s.id, "modal", ids);
             setShowGallery(false);
-            setEditingId(null);
             closeDrawerOnMobile();
           }}
           onToggleCompare={(s) => {

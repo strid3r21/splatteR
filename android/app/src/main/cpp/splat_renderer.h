@@ -34,6 +34,13 @@ class SplatRenderer {
   // manifest (photo splats: -10 / 13).
   bool load(const uint8_t* data, size_t size, float logScaleMin = -10.f, float logScaleRange = 13.f);
 
+  // Lower level, for video: make room for `n` splats, write 16-byte splats starting at
+  // index `first`, then say how many are live and their shared quantisation box.
+  bool reserve(uint32_t n);
+  void upload(const uint8_t* splats, uint32_t first, uint32_t n);
+  void setFrame(uint32_t count, const float* bmin, const float* bmax, float logScaleMin, float logScaleRange);
+  bool usesFetchBlend() const { return fetchBlend_; }
+
   // Order the splats for `sortView` (a center view; for stereo pass a frustum that covers
   // both eyes via `cullMargin`), then draw them for each of `views`.
   void sort(const View& sortView, float cullMargin = 1.2f);
@@ -60,6 +67,8 @@ class SplatRenderer {
   GLuint indirectBuf_ = 0;  // DrawArraysIndirectCommand, instanceCount = visible splats
   GLuint vao_ = 0;
   uint32_t count_ = 0;
+  uint32_t capacity_ = 0;
+  bool fetchBlend_ = false;
   int texRows_ = 0;
   float bmin_[3] = {0, 0, 0}, bmax_[3] = {0, 0, 0};
   float lsMin_ = -10.f, lsRange_ = 13.f;

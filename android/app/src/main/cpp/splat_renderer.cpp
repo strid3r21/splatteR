@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 
@@ -91,6 +92,25 @@ void main() {
   v_pos = a_corner * (lim / 3.0);
   vec2 offsetPx = v_pos.x * min(sqrt(l1), 1024.0) * e1 + v_pos.y * min(sqrt(l2), 1024.0) * e2;
   gl_Position = vec4(clip.xy / clip.w + offsetPx * 2.0 / u_viewport, 0.0, 1.0);
+}
+)";
+
+// Same as kFrag but blends itself with framebuffer fetch (tile memory on Quest / phones):
+// pixels that are already opaque skip the Gaussian maths and the write entirely.
+const char* kFragFetch = R"(#version 310 es
+#extension GL_EXT_shader_framebuffer_fetch : require
+precision highp float;
+in vec4 v_color;
+in vec2 v_pos;
+inout vec4 fragColor;
+void main() {
+  vec4 dst = fragColor;
+  if (dst.a > 0.996) discard;  // already covered: nothing behind can show
+  float r2 = dot(v_pos, v_pos);
+  if (r2 > 9.0) discard;
+  float alpha = min(0.99, exp(-0.5 * r2) * v_color.a);
+  if (alpha < 1.0 / 255.0) discard;
+  fragColor = dst + (1.0 - dst.a) * vec4(v_color.rgb * alpha, alpha);  // "under"
 }
 )";
 
@@ -280,7 +300,14 @@ GLuint SplatRenderer::compileCompute(const char* cs) {
 }
 
 bool SplatRenderer::init() {
-  drawProg_ = compileProgram(kVert, kFrag);
+  const char* ext = reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
+  if (ext && std::strstr(ext, "GL_EXT_shader_framebuffer_fetch") && !std::getenv("SPLAT_NO_FETCH")) {
+    std::string err = error_;
+    drawProg_ = compileProgram(kVert, kFragFetch);
+    fetchBlend_ = drawProg_ != 0;
+    if (!drawProg_) error_ = err;  // fall back to fixed-function blending
+  }
+  if (!drawProg_) drawProg_ = compileProgram(kVert, kFrag);
   bgProg_ = compileProgram(kBgVert, kBgFrag);
   keyProg_ = compileCompute(kKeyCs);
   scanProg_ = compileCompute(kScanCs);
@@ -300,19 +327,7 @@ bool SplatRenderer::init() {
   return glGetError() == GL_NO_ERROR || (error_ = "GL error during init", false);
 }
 
-bool SplatRenderer::load(const uint8_t* data, size_t size, float logScaleMin, float logScaleRange) {
-  if (size < 32 || std::memcmp(data, "SV16", 4) != 0) {
-    error_ = "not an SV16 splat";
-    return false;
-  }
-  uint32_t n;
-  std::memcpy(&n, data + 4, 4);
-  std::memcpy(bmin_, data + 8, 12);
-  std::memcpy(bmax_, data + 20, 12);
-  if (size < 32 + size_t(n) * 16) {
-    error_ = "truncated SV16 data";
-    return false;
-  }
+bool SplatRenderer::reserve(uint32_t n) {
   GLint maxTex = 0;
   glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTex);
   int rows = std::max(1, int((n + kTexWidth - 1) / kTexWidth));
@@ -320,9 +335,6 @@ bool SplatRenderer::load(const uint8_t* data, size_t size, float logScaleMin, fl
     error_ = "too many splats for this GPU";
     return false;
   }
-  lsMin_ = logScaleMin;
-  lsRange_ = logScaleRange;
-
   // splats as RGBA32UI texels, rows padded to the texture width
   if (!dataTex_ || rows > texRows_) {
     if (dataTex_) glDeleteTextures(1, &dataTex_);
@@ -333,35 +345,78 @@ bool SplatRenderer::load(const uint8_t* data, size_t size, float logScaleMin, fl
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     texRows_ = rows;
   }
-  glBindTexture(GL_TEXTURE_2D, dataTex_);
-  glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-  const uint8_t* splats = data + 32;
-  int fullRows = int(n / kTexWidth);
-  if (fullRows > 0)
-    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, kTexWidth, fullRows, GL_RGBA_INTEGER, GL_UNSIGNED_INT, splats);
-  uint32_t rest = n - uint32_t(fullRows) * kTexWidth;
-  if (rest > 0)
-    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, fullRows, int(rest), 1, GL_RGBA_INTEGER, GL_UNSIGNED_INT,
-                    splats + size_t(fullRows) * kTexWidth * 16);
-
-  if (n > count_) {
+  if (n > capacity_) {
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, keyBuf_);
     glBufferData(GL_SHADER_STORAGE_BUFFER, std::max<size_t>(4, size_t(n) * 4), nullptr, GL_DYNAMIC_COPY);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, orderBuf_);
     glBufferData(GL_SHADER_STORAGE_BUFFER, std::max<size_t>(4, size_t(n) * 4), nullptr, GL_DYNAMIC_COPY);
+    capacity_ = n;
+    // the order buffer feeds the instanced index attribute
+    glBindVertexArray(vao_);
+    glBindBuffer(GL_ARRAY_BUFFER, orderBuf_);
+    glEnableVertexAttribArray(0);
+    glVertexAttribIPointer(0, 1, GL_UNSIGNED_INT, 0, nullptr);
+    glVertexAttribDivisor(0, 1);
+    glBindVertexArray(0);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
   }
-  count_ = n;
+  if (glGetError() != GL_NO_ERROR) {
+    error_ = "GL error while reserving splat memory (out of GPU memory?)";
+    return false;
+  }
+  return true;
+}
 
-  // the order buffer feeds the instanced index attribute
-  glBindVertexArray(vao_);
-  glBindBuffer(GL_ARRAY_BUFFER, orderBuf_);
-  glEnableVertexAttribArray(0);
-  glVertexAttribIPointer(0, 1, GL_UNSIGNED_INT, 0, nullptr);
-  glVertexAttribDivisor(0, 1);
-  glBindVertexArray(0);
-  glBindBuffer(GL_ARRAY_BUFFER, 0);
-  GLenum e = glGetError();
-  if (e != GL_NO_ERROR) {
+void SplatRenderer::upload(const uint8_t* splats, uint32_t first, uint32_t n) {
+  if (!n) return;
+  glBindTexture(GL_TEXTURE_2D, dataTex_);
+  glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+  // a partial first row, whole rows, then a partial last row
+  uint32_t idx = first;
+  const uint8_t* p = splats;
+  uint32_t left = n;
+  uint32_t col = idx % kTexWidth;
+  if (col) {
+    uint32_t k = std::min(left, uint32_t(kTexWidth) - col);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, int(col), int(idx / kTexWidth), int(k), 1, GL_RGBA_INTEGER, GL_UNSIGNED_INT, p);
+    idx += k; p += size_t(k) * 16; left -= k;
+  }
+  uint32_t rows = left / kTexWidth;
+  if (rows) {
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, int(idx / kTexWidth), kTexWidth, int(rows), GL_RGBA_INTEGER, GL_UNSIGNED_INT, p);
+    idx += rows * kTexWidth; p += size_t(rows) * kTexWidth * 16; left -= rows * kTexWidth;
+  }
+  if (left)
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, int(idx / kTexWidth), int(left), 1, GL_RGBA_INTEGER, GL_UNSIGNED_INT, p);
+}
+
+void SplatRenderer::setFrame(uint32_t count, const float* bmin, const float* bmax, float logScaleMin,
+                             float logScaleRange) {
+  count_ = std::min(count, capacity_);
+  std::memcpy(bmin_, bmin, 12);
+  std::memcpy(bmax_, bmax, 12);
+  lsMin_ = logScaleMin;
+  lsRange_ = logScaleRange;
+}
+
+bool SplatRenderer::load(const uint8_t* data, size_t size, float logScaleMin, float logScaleRange) {
+  if (size < 32 || std::memcmp(data, "SV16", 4) != 0) {
+    error_ = "not an SV16 splat";
+    return false;
+  }
+  uint32_t n;
+  float bmin[3], bmax[3];
+  std::memcpy(&n, data + 4, 4);
+  std::memcpy(bmin, data + 8, 12);
+  std::memcpy(bmax, data + 20, 12);
+  if (size < 32 + size_t(n) * 16) {
+    error_ = "truncated SV16 data";
+    return false;
+  }
+  if (!reserve(n)) return false;
+  upload(data + 32, 0, n);
+  setFrame(n, bmin, bmax, logScaleMin, logScaleRange);
+  if (glGetError() != GL_NO_ERROR) {
     error_ = "GL error while uploading the splat (out of GPU memory?)";
     return false;
   }
@@ -422,9 +477,13 @@ void SplatRenderer::draw(const View& v) {
   glViewport(v.x, v.y, v.width, v.height);
   glDisable(GL_DEPTH_TEST);
   glDisable(GL_CULL_FACE);
-  glEnable(GL_BLEND);
   // front-to-back "under": destination alpha must start at 0 (clear to 0,0,0,0)
-  glBlendFuncSeparate(GL_ONE_MINUS_DST_ALPHA, GL_ONE, GL_ONE_MINUS_DST_ALPHA, GL_ONE);
+  if (fetchBlend_) {
+    glDisable(GL_BLEND);  // the shader blends
+  } else {
+    glEnable(GL_BLEND);
+    glBlendFuncSeparate(GL_ONE_MINUS_DST_ALPHA, GL_ONE, GL_ONE_MINUS_DST_ALPHA, GL_ONE);
+  }
   glUseProgram(drawProg_);
   glActiveTexture(GL_TEXTURE0);
   glBindTexture(GL_TEXTURE_2D, dataTex_);

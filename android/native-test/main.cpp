@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <string>
@@ -142,6 +143,7 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "init: %s\n", r.error().c_str());
     return 1;
   }
+  std::printf("framebuffer-fetch blending: %s\n", r.usesFetchBlend() ? "yes" : "no");
   double ms;
   if (argc < 2) {
     auto scene = syntheticScene();
@@ -167,7 +169,19 @@ int main(int argc, char** argv) {
   }
   std::ifstream f(argv[1], std::ios::binary);
   std::vector<uint8_t> data((std::istreambuf_iterator<char>(f)), {});
-  if (!r.load(data.data(), data.size())) {
+  if (std::getenv("SPLIT_UPLOAD")) {
+    // video path: reserve, then upload in two pieces split at an odd index (mid-row)
+    uint32_t n;
+    float bmin[3], bmax[3];
+    std::memcpy(&n, data.data() + 4, 4);
+    std::memcpy(bmin, data.data() + 8, 12);
+    std::memcpy(bmax, data.data() + 20, 12);
+    uint32_t cut = 12345;
+    r.reserve(n);
+    r.upload(data.data() + 32, 0, cut);
+    r.upload(data.data() + 32 + size_t(cut) * 16, cut, n - cut);
+    r.setFrame(n, bmin, bmax, -10.f, 13.f);
+  } else if (!r.load(data.data(), data.size())) {
     std::fprintf(stderr, "load: %s\n", r.error().c_str());
     return 1;
   }

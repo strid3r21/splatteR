@@ -76,6 +76,7 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
             return (
               <div
                 key={scene.id}
+                data-scene-id={scene.id}
                 className={`gallery-item ${active ? "active" : ""}`}
                 onClick={() => onSelect(scene)}
               >

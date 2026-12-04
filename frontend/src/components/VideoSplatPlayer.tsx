@@ -944,6 +944,20 @@ export const VideoSplatPlayer: React.FC<PlayerProps> = ({
           <button type="button" className="icon-btn" onClick={resetView} title="Reset view (double-click)">
             <RotateCcw size={15} />
           </button>
+          {(window as any).SplatterApp?.headset?.() ? (
+            <button
+              type="button"
+              className="icon-btn active"
+              onClick={() =>
+                (window as any).SplatterApp.openNativeViewer(
+                  JSON.stringify({ kind: "video", url: new URL(scene.video_url!, window.location.href).href })
+                )
+              }
+              title="View in VR (native): trigger play / pause, right stick scrub, stick click sound, left stick move, B/Y exit"
+            >
+              <Glasses size={15} />
+            </button>
+          ) : (
           <button
             type="button"
             className={`icon-btn ${inVr ? "active" : ""}`}
@@ -959,6 +973,7 @@ export const VideoSplatPlayer: React.FC<PlayerProps> = ({
           >
             <Glasses size={15} />
           </button>
+          )}
         </div>
       )}
       {!photo && <div className="video-hint">

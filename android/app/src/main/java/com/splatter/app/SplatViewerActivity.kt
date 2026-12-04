@@ -28,6 +28,9 @@ import kotlin.math.tan
  */
 class SplatViewerActivity : Activity() {
 
+    /** One photo splat: its SV16 address and start camera (scene coordinates). */
+    class Item(val url: String, val pos: FloatArray, val look: FloatArray, val up: FloatArray, val maxDist: Float)
+
     private lateinit var surface: GLSurfaceView
     private lateinit var status: TextView
     private val camera = OrbitCamera(FOV_Y)
@@ -36,19 +39,17 @@ class SplatViewerActivity : Activity() {
     @Volatile private var pendingSize = 0
     @Volatile private var closed = false
     private var handle = 0L
+    private var items: List<Item> = emptyList()
+    private var index = 0
+    @Volatile private var loadToken = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (privateMode && Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(false)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        val url = intent.getStringExtra(EXTRA_URL) ?: return finish()
-        intent.getFloatArrayExtra(EXTRA_POS)?.let { pos ->
-            val look = intent.getFloatArrayExtra(EXTRA_LOOK) ?: floatArrayOf(0f, 0f, 2.5f)
-            val up = intent.getFloatArrayExtra(EXTRA_UP) ?: floatArrayOf(0f, -1f, 0f)
-            camera.home(pos, look, up)
-        } ?: camera.home(floatArrayOf(0f, 0f, -0.5f), floatArrayOf(0f, 0f, 2.5f), floatArrayOf(0f, -1f, 0f))
-        camera.maxDistance = intent.getFloatExtra(EXTRA_MAX_DIST, 0f)
-
+        items = shared ?: return finish()
+        index = intent.getIntExtra(EXTRA_INDEX, 0).coerceIn(0, items.size - 1)
+        homeCamera()
         surface = GLSurfaceView(this).apply {
             setEGLContextClientVersion(3)
             setEGLConfigChooser(8, 8, 8, 8, 0, 0)
@@ -69,11 +70,18 @@ class SplatViewerActivity : Activity() {
         val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         bar.addView(button("✕") { finish() })
         bar.addView(button("⟲") {
-            intent.getFloatArrayExtra(EXTRA_POS)?.let { pos ->
-                camera.home(pos, intent.getFloatArrayExtra(EXTRA_LOOK)!!, intent.getFloatArrayExtra(EXTRA_UP)!!)
-            }
+            homeCamera()
             surface.requestRender()
         })
+        if (items.size > 1) {
+            // next / previous splat in the list it was opened from
+            root.addView(button("‹") { step(-1) }, FrameLayout.LayoutParams(dp(44), dp(64), Gravity.START or Gravity.CENTER_VERTICAL).apply {
+                marginStart = dp(8)
+            })
+            root.addView(button("›") { step(1) }, FrameLayout.LayoutParams(dp(44), dp(64), Gravity.END or Gravity.CENTER_VERTICAL).apply {
+                marginEnd = dp(8)
+            })
+        }
         root.addView(bar, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply {
             setMargins(dp(10), dp(10), dp(10), dp(10))
         })
@@ -84,7 +92,20 @@ class SplatViewerActivity : Activity() {
         }
         setContentView(root)
         setupTouch()
-        download(url)
+        download(items[index].url)
+    }
+
+    private fun homeCamera() {
+        val it = items[index]
+        camera.home(it.pos, it.look, it.up)
+        camera.maxDistance = it.maxDist
+    }
+
+    private fun step(delta: Int) {
+        index = ((index + delta) % items.size + items.size) % items.size
+        status.visibility = View.VISIBLE
+        status.text = "Loading splat..."
+        download(items[index].url)
     }
 
     override fun onPause() {
@@ -116,12 +137,19 @@ class SplatViewerActivity : Activity() {
 
     // ---------- loading ----------
 
-    private fun download(url: String) = thread(name = "splat-download") {
+    private fun download(url: String) {
+        val token = ++loadToken
+        thread(name = "splat-download") { fetchInto(url, token) }
+    }
+
+    private fun fetchInto(url: String, token: Int) {
         try {
-            val (bytes, size) = SplatDownload.fetch(url, { closed }) { pct ->
+            // a newer step cancels this download
+            val (bytes, size) = SplatDownload.fetch(url, { closed || token != loadToken }) { pct ->
                 runOnUiThread { status.text = "Loading splat... $pct%" }
             }
-            if (closed) return@thread
+            if (closed || token != loadToken) return
+            runOnUiThread { homeCamera() }
             pendingSize = size
             pending = bytes
             runOnUiThread { status.text = "Preparing..." }
@@ -276,24 +304,19 @@ class SplatViewerActivity : Activity() {
         private const val BG_R = 9f / 255f
         private const val BG_G = 11f / 255f
         private const val BG_B = 16f / 255f
-        const val EXTRA_URL = "url"
-        const val EXTRA_POS = "pos"
-        const val EXTRA_LOOK = "look"
-        const val EXTRA_UP = "up"
-        const val EXTRA_MAX_DIST = "maxDist"
+        const val EXTRA_INDEX = "index"
 
         /** the PIN lock is on (set from the web page) */
         @Volatile var privateMode = false
         /** the app was left from the native viewer: lock when MainActivity is back */
         @Volatile var lockOnReturn = false
 
-        fun intent(ctx: Context, url: String, pos: FloatArray?, look: FloatArray?, up: FloatArray?, maxDist: Float) =
-            Intent(ctx, SplatViewerActivity::class.java).apply {
-                putExtra(EXTRA_URL, url)
-                pos?.let { putExtra(EXTRA_POS, it) }
-                look?.let { putExtra(EXTRA_LOOK, it) }
-                up?.let { putExtra(EXTRA_UP, it) }
-                putExtra(EXTRA_MAX_DIST, maxDist)
-            }
+        /** the list being viewed (set just before the activity starts) */
+        @Volatile private var shared: List<Item>? = null
+
+        fun intent(ctx: Context, items: List<Item>, index: Int): Intent {
+            shared = items
+            return Intent(ctx, SplatViewerActivity::class.java).putExtra(EXTRA_INDEX, index)
+        }
     }
 }
