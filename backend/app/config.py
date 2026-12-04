@@ -32,6 +32,9 @@ class Settings:
     DEFAULT_BACKEND: str = os.getenv("SPLATTER_DEFAULT_BACKEND", "sharp")
     SHARP_CHECKPOINT: str | None = os.getenv("SHARP_CHECKPOINT") or None
     MAX_UPLOAD_MB: int = int(os.getenv("SPLATTER_MAX_UPLOAD_MB", "50"))
+    # Public address of this server (e.g. https://splatter.example.com), for links the MCP
+    # server hands to agents. Empty: taken from each request's Host / X-Forwarded-* headers.
+    PUBLIC_URL: str = os.getenv("SPLATTER_PUBLIC_URL", "").strip()
     MAX_PLY_MB: int = int(os.getenv("SPLATTER_MAX_PLY_MB", "1024"))
     MAX_VIDEO_MB: int = int(os.getenv("SPLATTER_MAX_VIDEO_MB", "500"))
 

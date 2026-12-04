@@ -32,4 +32,5 @@
   <Config Name="VLM API Key" Target="SPLATTER_VLM_API_KEY" Default="" Mode="" Description="Bearer API key for your llama-swap / VLM endpoint (optional if unauthenticated)" Type="Variable" Display="always" Required="false" Mask="true"></Config>
   <Config Name="NVIDIA Visible Devices" Target="NVIDIA_VISIBLE_DEVICES" Default="all" Mode="" Description="Use 'all' to select between both RTX 3090s in the Web UI, or paste a single GPU UUID to pin one card" Type="Variable" Display="always" Required="true" Mask="false">all</Config>
   <Config Name="Default Backend" Target="SPLATTER_DEFAULT_BACKEND" Default="sharp" Mode="" Description="Default photo method (sharp)" Type="Variable" Display="always" Required="false" Mask="false">sharp</Config>
+  <Config Name="Public URL" Target="SPLATTER_PUBLIC_URL" Default="" Mode="" Description="Optional public address (e.g. https://splatter.example.com) for links the MCP server gives AI agents. Leave empty to use the address they connect to." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
 </Container>

@@ -364,3 +364,34 @@ export async function listMedia(path: string, offset = 0): Promise<MediaListing>
 
 export const mediaThumbUrl = (path: string) => `/api/media/thumb?path=${encodeURIComponent(path)}`;
 export const mediaFileUrl = (path: string) => `/api/media/file?path=${encodeURIComponent(path)}`;
+
+export interface ApiKeyInfo {
+  id: string;
+  name: string;
+  created_at: string;
+  last_used_at: string | null;
+  hint: string;
+  /** Only in the response that creates the key */
+  key?: string;
+}
+
+export async function listApiKeys(): Promise<ApiKeyInfo[]> {
+  const res = await fetch("/api/auth/api-keys");
+  if (!res.ok) throw new Error(await parseError(res));
+  return res.json();
+}
+
+export async function createApiKey(name: string): Promise<ApiKeyInfo> {
+  const res = await fetch("/api/auth/api-keys", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name }),
+  });
+  if (!res.ok) throw new Error(await parseError(res));
+  return res.json();
+}
+
+export async function revokeApiKey(id: string): Promise<void> {
+  const res = await fetch(`/api/auth/api-keys/${encodeURIComponent(id)}`, { method: "DELETE" });
+  if (!res.ok) throw new Error(await parseError(res));
+}

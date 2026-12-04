@@ -21,6 +21,27 @@ COOKIE_NAME = "splatter_session"
 SESSION_TTL_SECONDS = 60 * 60 * 24 * 14  # 14 days
 
 
+API_KEY_PREFIX = "spl_"
+
+
+class ApiKey(BaseModel):
+    """A personal API key (for the MCP server and scripts). Only a hash is stored."""
+
+    id: str
+    name: str
+    hash: str  # sha256 of the secret part (the secret is 32 random bytes)
+    created_at: datetime
+    last_used_at: datetime | None = None
+
+
+class PublicApiKey(BaseModel):
+    id: str
+    name: str
+    created_at: datetime
+    last_used_at: datetime | None = None
+    hint: str  # "spl_ab12cd34_…" so the user can tell keys apart
+
+
 class UserRecord(BaseModel):
     username: str
     role: Literal["admin", "user"] = "user"
@@ -28,6 +49,7 @@ class UserRecord(BaseModel):
     created_at: datetime
     # app lock PIN (phones / headsets ask for it whenever the app comes back)
     pin_hash: str | None = None
+    api_keys: list[ApiKey] = []
 
 
 class PublicUser(BaseModel):
@@ -216,6 +238,77 @@ class UserStore:
             del users[uname]
             self._write_users(users)
             return True
+
+    # --- personal API keys: "spl_<id>_<secret>", acting as that user only ---
+
+    MAX_API_KEYS = 20
+
+    def create_api_key(self, username: str, name: str) -> tuple[ApiKey, str]:
+        name = " ".join(name.split())[:60] or "API key"
+        with self._lock:
+            users = self._read_users()
+            rec = users.get(username.strip().lower())
+            if rec is None:
+                raise ValueError("User not found.")
+            if len(rec.api_keys) >= self.MAX_API_KEYS:
+                raise ValueError(f"You already have {self.MAX_API_KEYS} keys; revoke one first.")
+            key_id = secrets.token_hex(4)
+            secret = secrets.token_urlsafe(32)
+            key = ApiKey(
+                id=key_id,
+                name=name,
+                hash=hashlib.sha256(secret.encode("utf-8")).hexdigest(),
+                created_at=datetime.now(timezone.utc),
+            )
+            rec.api_keys.append(key)
+            self._write_users(users)
+            return key, f"{API_KEY_PREFIX}{key_id}_{secret}"
+
+    def revoke_api_key(self, username: str, key_id: str) -> bool:
+        with self._lock:
+            users = self._read_users()
+            rec = users.get(username.strip().lower())
+            if rec is None:
+                return False
+            kept = [k for k in rec.api_keys if k.id != key_id]
+            if len(kept) == len(rec.api_keys):
+                return False
+            rec.api_keys = kept
+            self._write_users(users)
+            return True
+
+    def verify_api_key(self, token: str | None) -> UserRecord | None:
+        """The user a key belongs to, or None. Records when it was last used."""
+        if not token or not token.startswith(API_KEY_PREFIX):
+            return None
+        key_id, _, secret = token[len(API_KEY_PREFIX):].partition("_")
+        if not key_id or not secret:
+            return None
+        digest = hashlib.sha256(secret.encode("utf-8")).hexdigest()
+        for rec in self._read_users().values():
+            for key in rec.api_keys:
+                if key.id == key_id and hmac.compare_digest(key.hash, digest):
+                    now = datetime.now(timezone.utc)
+                    if key.last_used_at is None or (now - key.last_used_at).total_seconds() > 600:
+                        self._touch_api_key(rec.username, key_id, now)
+                    return rec
+        return None
+
+    def _touch_api_key(self, username: str, key_id: str, when: datetime) -> None:
+        with self._lock:
+            users = self._read_users()
+            rec = users.get(username)
+            if rec is None:
+                return
+            for key in rec.api_keys:
+                if key.id == key_id:
+                    key.last_used_at = when
+                    self._write_users(users)
+                    return
+
+    def sign(self, message: str) -> str:
+        """Short HMAC for signed links (e.g. time-limited downloads for agents)."""
+        return hmac.new(self._secret, message.encode("utf-8"), hashlib.sha256).hexdigest()[:32]
 
     def _password_tag(self, rec: UserRecord) -> str:
         """Binds sessions to the current password: changing it logs out old sessions."""

@@ -87,6 +87,20 @@ cd android && ./gradlew assembleSplatter2Release   # Splatter2: app/build/output
 
 Release signing reads `android/keystore.properties` (`storeFile`, `storePassword`, `keyAlias`, `keyPassword`, which is git-ignored) or the `SPLATTER_KEYSTORE_*` environment variables. The CI build uses the repo secrets `SPLATTER_KEYSTORE_B64` and `SPLATTER_KEYSTORE_PASSWORD`. Without them the APK is debug-signed, so it won't update over an installed release build.
 
+## AI agents (MCP server)
+
+splatteR has a built-in [MCP](https://modelcontextprotocol.io) server at `/mcp`, so an AI agent (Claude Code, Claude Desktop, Cursor or any MCP client) can turn images into splats for you.
+
+Each user connects with their own API key. Click **MCP** in the header, create a key, and copy the ready-made `claude mcp add …` command or JSON config. An agent using your key acts as you only: its splats are owned by you and appear in your gallery alone, and it can only see your own scenes. Other users never see them. Keys only work for the MCP server (not admin pages or the rest of the API), are stored as hashes, and can be revoked from the same window.
+
+Tools:
+- **create_splat**: from an image URL (http(s) or `data:`) or base64 bytes. Options: `extended_parallax` (on by default), `look_around` (`subtle` … `max`, ±15° to ±60°), `name`, `prompt`.
+- **get_upload_link**: for an image file on the agent's machine. Returns a one-time upload URL (valid 15 min) plus a `curl` command, and uploading to it queues the splat.
+- **get_splat**: status and links. Pass `wait_seconds` (up to 55) to wait for it to finish. It returns `viewer_url` (opens the scene in splatteR) and, once done, `download_url` (the `.ply`, no sign-in needed, valid 24 h).
+- **list_splats**: your recent scenes.
+
+Links use the address the agent connected to. Behind a reverse proxy, set `SPLATTER_PUBLIC_URL` (e.g. `https://splatter.example.com`) if they come out wrong. For safety, URL downloads refuse this machine and link-local addresses. Hosts on your LAN (e.g. a NAS) are allowed.
+
 ## Extra GPUs on other machines (GPU nodes)
 
 Another Linux machine with an NVIDIA GPU can run generations for the server. It runs the same image in **node mode**: the server sends it the photo / video and settings, shows its progress like any other job, and brings the splat (and every other output file) back into the scene. Cancelling works too.

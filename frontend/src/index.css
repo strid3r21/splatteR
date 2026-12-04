@@ -2743,3 +2743,25 @@ a.toolbar-btn {
   color: #f87171;
   border-color: rgba(248, 113, 113, 0.4);
 }
+
+/* MCP keys: copyable command / key blocks */
+.copy-block {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 7px 6px 7px 10px;
+}
+
+.copy-block pre {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  white-space: pre-wrap;
+  word-break: break-all;
+  color: var(--text-0);
+}

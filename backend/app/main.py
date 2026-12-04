@@ -23,7 +23,8 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from .auth import COOKIE_NAME, SESSION_TTL_SECONDS, PublicUser, UserRecord, UserStore
+from .auth import COOKIE_NAME, SESSION_TTL_SECONDS, PublicApiKey, PublicUser, UserRecord, UserStore
+from .mcp_server import McpHooks, create_mcp_router
 from .backends import BACKENDS
 from .backends.base import JobCancelled
 from .joblog import JOB_LOG_NAME, capture_job_log
@@ -542,6 +543,44 @@ def auth_verify_pin(body: PinRequest, response: Response, user: UserRecord = Dep
     return JSONResponse(
         {"detail": f"Wrong PIN ({left} {'try' if left == 1 else 'tries'} left)"}, status_code=401
     )
+
+
+class CreateApiKeyRequest(BaseModel):
+    name: str = ""
+
+
+class CreatedApiKey(PublicApiKey):
+    key: str  # shown once
+
+
+def _public_key(k: Any) -> PublicApiKey:
+    return PublicApiKey(
+        id=k.id, name=k.name, created_at=k.created_at, last_used_at=k.last_used_at,
+        hint=f"spl_{k.id}_…",
+    )
+
+
+# Personal API keys for the MCP server. These routes take the browser session only, so
+# a key can never be used to make or list keys.
+@app.get("/api/auth/api-keys", response_model=list[PublicApiKey])
+def list_api_keys(user: UserRecord = Depends(get_current_user)) -> list[PublicApiKey]:
+    return [_public_key(k) for k in user.api_keys]
+
+
+@app.post("/api/auth/api-keys", response_model=CreatedApiKey)
+def create_api_key(body: CreateApiKeyRequest, user: UserRecord = Depends(get_current_user)) -> CreatedApiKey:
+    try:
+        key, token = user_store.create_api_key(user.username, body.name)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return CreatedApiKey(**_public_key(key).model_dump(), key=token)
+
+
+@app.delete("/api/auth/api-keys/{key_id}")
+def revoke_api_key(key_id: str, user: UserRecord = Depends(get_current_user)) -> JSONResponse:
+    if not user_store.revoke_api_key(user.username, key_id):
+        raise HTTPException(status_code=404, detail="Key not found")
+    return JSONResponse({"revoked": key_id})
 
 
 @app.get("/api/admin/users", response_model=list[PublicUser])
@@ -1665,6 +1704,37 @@ def delete_scene(
     if not storage.delete(scene_id):
         raise HTTPException(status_code=404, detail="Scene not found")
     return JSONResponse({"deleted": scene_id})
+
+
+def _queue_photo_for(
+    user: UserRecord, data: bytes, ext: str, name: str, opts: dict[str, Any]
+) -> SceneRecord:
+    """Queue a photo as `user` (MCP): SHARP, optionally with extended parallax."""
+    backend_id = _resolve_backend("sharp")
+    scene_id = uuid.uuid4().hex[:12]
+    image_path = storage.scene_dir(scene_id) / f"input{ext}"
+    image_path.write_bytes(data)
+    params = _settings_params(
+        23, opts.get("prompt", ""), "", False, "", False,
+        bool(opts.get("extended_parallax", True)), opts.get("parallax_strength", "standard"), "remove",
+    )
+    params["source"] = "mcp"
+    try:
+        return _queue_scene(scene_id, image_path, backend_id, name, user.username, params)
+    except Exception:
+        storage.delete(scene_id)
+        raise
+
+
+app.include_router(create_mcp_router(McpHooks(
+    authenticate=user_store.verify_api_key,
+    get_user=user_store.get_user,
+    queue_photo=_queue_photo_for,
+    list_scenes=lambda owner: storage.list_all(owner=owner),
+    get_scene=storage.get,
+    ply_path=storage.get_ply_path,
+    sign=user_store.sign,
+)))
 
 
 # Serve compiled frontend static files when present (Docker / production)

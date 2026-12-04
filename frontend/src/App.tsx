@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
+  Bot,
   Box,
   ChevronLeft,
   ChevronRight,
@@ -31,6 +32,7 @@ import {
 } from "./api";
 import { AdminUsersModal } from "./components/AdminUsersModal";
 import { GpuSettingsModal } from "./components/GpuSettingsModal";
+import { McpKeysModal } from "./components/McpKeysModal";
 import { GalleryPanel } from "./components/GalleryPanel";
 import { LoginScreen } from "./components/LoginScreen";
 import { LockScreen, PinSettingsModal } from "./components/AppLock";
@@ -53,6 +55,9 @@ export const App: React.FC = () => {
   // App lock: hide everything until the user's PIN is entered (phones / headsets)
   const [locked, setLocked] = useState(false);
   const [showPinModal, setShowPinModal] = useState(false);
+  const [showMcpModal, setShowMcpModal] = useState(false);
+  // "?scene=<id>" (links the MCP server gives agents): open that scene once it's loaded
+  const pendingSceneRef = useRef<string | null>(new URLSearchParams(window.location.search).get("scene"));
   // Draggable sidebar width (remembered per browser)
   const SIDEBAR_DEFAULT = 360;
   const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
@@ -357,6 +362,15 @@ export const App: React.FC = () => {
     else window.history.replaceState({ splatScene: id }, "");
   };
 
+  useEffect(() => {
+    const id = pendingSceneRef.current;
+    if (!id || !scenes.some((s) => s.id === id)) return;
+    pendingSceneRef.current = null;
+    window.history.replaceState(window.history.state, "", window.location.pathname);
+    openScene(id, "drawer", scenes.map((s) => s.id));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scenes]);
+
   /** Close the viewer and return to where the scene was picked, scrolled to it. */
   const selectedIdRef = useRef<string | null>(null);
   selectedIdRef.current = selectedSceneId;
@@ -522,6 +536,15 @@ export const App: React.FC = () => {
               <span>GPUs</span>
             </button>
           )}
+
+          <button
+            className="secondary-btn"
+            onClick={() => setShowMcpModal(true)}
+            title="Let an AI agent turn images into splats for you (MCP server + your API keys)"
+          >
+            <Bot size={14} />
+            <span>MCP</span>
+          </button>
 
           <button
             className={`secondary-btn ${user.pin_enabled ? "active" : ""}`}
@@ -696,6 +719,8 @@ export const App: React.FC = () => {
           onClose={() => setShowUsersModal(false)}
         />
       )}
+
+      {showMcpModal && <McpKeysModal username={user.username} onClose={() => setShowMcpModal(false)} />}
 
       {showPinModal && (
         <PinSettingsModal user={user} onClose={() => setShowPinModal(false)} onChanged={(u) => setUser(u)} />
