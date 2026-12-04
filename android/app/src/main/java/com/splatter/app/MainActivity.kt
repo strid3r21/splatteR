@@ -57,6 +57,8 @@ class MainActivity : Activity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Headsets: the last run's log (and why it ended) to Download/ for USB file transfer
+        if (BuildConfig.NATIVE_VIEWER && SplatXrActivity.isHeadset()) CrashLog.export(this)
         web = WebView(this).apply {
             layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
             setBackgroundColor(Color.parseColor("#090B10"))
@@ -252,7 +254,7 @@ class MainActivity : Activity() {
                 val lsMax = man.optDouble("log_scale_max", 3.0).toFloat()
                 val scene = SplatXrActivity.Video(
                     frames.map { it!! }.toTypedArray(), staticBuf, man.optDouble("fps", 24.0).toFloat(),
-                    lsMin, lsMax - lsMin, audioFile,
+                    lsMin, lsMax - lsMin, audioFile, manifestUrl,
                 )
                 runOnUiThread {
                     launchingViewer = true

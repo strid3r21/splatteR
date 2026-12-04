@@ -29,7 +29,15 @@ class SplatRenderer {
   SplatRenderer& operator=(const SplatRenderer&) = delete;
 
   // Needs a current GLES 3.2 (or 3.1 + texture buffer) context. False + error() on failure.
-  bool init();
+  /** allowFetch: blend with framebuffer fetch when the GPU has it (faster on tilers) */
+  bool init(bool allowFetch = true);
+  /** largest splat radius on screen, in pixels (VR keeps it smaller: frame time) */
+  void setMaxRadius(float px) { maxRadius_ = px; }
+  /** level of detail: the sort skips splats smaller than this many pixels (times opacity) */
+  void setMinPixels(float px) { minPixels_ = px; }
+  float minPixels() const { return minPixels_; }
+  /** splats the last sort kept (reads back from the GPU: a stall, for occasional logging) */
+  uint32_t lastDrawnCount();
   // Upload one SV16 frame (header + 16-byte splats). `logScaleMin/Range` as in the file's
   // manifest (photo splats: -10 / 13).
   bool load(const uint8_t* data, size_t size, float logScaleMin = -10.f, float logScaleRange = 13.f);
@@ -45,6 +53,10 @@ class SplatRenderer {
   // both eyes via `cullMargin`), then draw them for each of `views`.
   void sort(const View& sortView, float cullMargin = 1.2f);
   void draw(const View& v);
+  // Faster stereo / one-eye path: after sort(), work out every visible splat's screen
+  // footprint once per view (up to 2), then draw view `index` from that.
+  void prepare(const View* views, int n);
+  void drawPrepared(const View& v, int index);
   // Fill what the splats left uncovered with a background colour (call after draw()).
   void drawBackground(const View& v, float r, float g, float b);
 
@@ -66,9 +78,17 @@ class SplatRenderer {
   GLuint orderBuf_ = 0;     // sorted splat indices (also the instanced vertex attribute)
   GLuint indirectBuf_ = 0;  // DrawArraysIndirectCommand, instanceCount = visible splats
   GLuint vao_ = 0;
+  GLuint prepProg_ = 0, prepDrawProg_ = 0;
+  GLuint dispatchBuf_ = 0;  // prepare pass work groups (written by the scan)
+  GLuint preBuf_ = 0;       // per visible splat per view: ndc, two axes, colour (20 bytes)
+  GLuint prepVao_ = 0;
+  size_t preBytes_ = 0;
+  int preViews_ = 0;
   uint32_t count_ = 0;
   uint32_t capacity_ = 0;
   bool fetchBlend_ = false;
+  float maxRadius_ = 1024.f;
+  float minPixels_ = 0.f;
   int texRows_ = 0;
   float bmin_[3] = {0, 0, 0}, bmax_[3] = {0, 0, 0};
   float lsMin_ = -10.f, lsRange_ = 13.f;

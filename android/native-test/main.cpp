@@ -118,7 +118,12 @@ static std::vector<uint8_t> renderPpm(SplatRenderer& r, const View& v, const cha
   glClearColor(0, 0, 0, 0);
   glClear(GL_COLOR_BUFFER_BIT);
   r.sort(v);
-  r.draw(v);
+  if (std::getenv("PREPARED")) {
+    r.prepare(&v, 1);
+    r.drawPrepared(v, 0);
+  } else {
+    r.draw(v);
+  }
   r.drawBackground(v, 0.04f, 0.05f, 0.08f);
   std::vector<uint8_t> px(size_t(v.width) * v.height * 4);
   glReadPixels(0, 0, v.width, v.height, GL_RGBA, GL_UNSIGNED_BYTE, px.data());

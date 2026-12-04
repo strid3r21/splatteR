@@ -643,7 +643,7 @@ export const SplatViewer: React.FC<SplatViewerProps> = ({ scene, onCancel, onRet
               onClick={() => openNative(scene, siblings)}
               title={
                 (window as any).SplatterApp?.headset?.()
-                  ? "View in VR (native, full quality): left stick move, right stick turn / up-down, triggers next / previous, A/X reset, B/Y exit"
+                  ? "View in VR (native, full quality): left stick move, right stick turn / up-down, triggers next / previous, grips grab / resize (sticks raise/lower while holding), right stick click on the floor, X your room on/off, A reset, B/Y exit, left stick click detail/smooth"
                   : "Open in the app's native viewer: GPU-sorted, full quality, smooth"
               }
             >

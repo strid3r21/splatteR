@@ -4,6 +4,8 @@
 
     <!-- Quest: the immersive splat viewer (the app itself stays a normal 2D window) -->
     <uses-feature android:name="android.hardware.vr.headtracking" android:required="false" android:version="1" />
+    <!-- Quest: your room around the splat (mixed reality) -->
+    <uses-feature android:name="com.oculus.feature.PASSTHROUGH" android:required="false" />
     <uses-permission android:name="org.khronos.openxr.permission.OPENXR" />
     <uses-permission android:name="org.khronos.openxr.permission.OPENXR_SYSTEM" />
 

@@ -20,17 +20,24 @@ class SplatXrActivity : NativeActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         if (SplatViewerActivity.privateMode && Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(false)
+        Log.i("splatter-xr", "VR activity starting: ${pending?.javaClass?.simpleName ?: "no scene"}")
         System.loadLibrary("splatxr")
         current = this
+        prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
+        nativeSetPassthrough(prefs.getBoolean(KEY_PASSTHROUGH, false))
         when (val p = pending) {
             is Photo -> {
                 photos = p
-                nativeSetPhoto(p.buffer, p.size, p.items[p.index].camera)
+                val item = p.items[p.index]
+                nativeSetPhoto(p.buffer, p.size, item.camera, loadPin(item.url))
             }
             is Video -> {
                 video = p
                 p.audio?.let { prepareAudio(it) }
-                nativeSetVideo(p.frames, p.staticPart, p.fps, p.logScaleMin, p.logScaleRange, VIDEO_CAMERA, p.audio != null)
+                nativeSetVideo(
+                    p.frames, p.staticPart, p.fps, p.logScaleMin, p.logScaleRange, VIDEO_CAMERA, p.audio != null,
+                    loadPin(p.key),
+                )
             }
             null -> {}
         }
@@ -110,7 +117,7 @@ class SplatXrActivity : NativeActivity() {
             try {
                 val (buf, size) = SplatDownload.fetch(item.url, { isFinishing }) {}
                 photos = Photo(list.items, index, buf, size)
-                nativeSetPhoto(buf, size, item.camera)
+                nativeSetPhoto(buf, size, item.camera, loadPin(item.url))
             } catch (e: Exception) {
                 Log.w("splatter-xr", "could not load the next splat: ${e.message}")
             } finally {
@@ -121,6 +128,24 @@ class SplatXrActivity : NativeActivity() {
 
     private var photos: Photo? = null
     private var video: Video? = null
+
+    // ---------- placement in the room (mixed reality) ----------
+
+    private lateinit var prefs: android.content.SharedPreferences
+
+    /** the scene on screen now: its pin is stored under this */
+    private fun currentKey(): String? = photos?.let { it.items[it.index].url } ?: video?.key
+
+    private fun loadPin(key: String): FloatArray? =
+        prefs.getString(PIN_PREFIX + key, null)?.split(',')?.mapNotNull { it.toFloatOrNull() }
+            ?.takeIf { it.size == 16 }?.toFloatArray()
+
+    private fun savePin(m: FloatArray?) {
+        val key = currentKey() ?: return
+        prefs.edit().apply {
+            if (m == null) remove(PIN_PREFIX + key) else putString(PIN_PREFIX + key, m.joinToString(","))
+        }.apply()
+    }
 
     // ---------- hand-over types ----------
 
@@ -134,21 +159,39 @@ class SplatXrActivity : NativeActivity() {
         val logScaleMin: Float,
         val logScaleRange: Float,
         val audio: File?,
+        /** the manifest url: the key for this video's saved placement */
+        val key: String,
     ) : Scene()
 
     companion object {
         /** 3D videos: the clip's camera at the origin looking down +z, image "up" = -y */
         private val VIDEO_CAMERA = floatArrayOf(0f, 0f, 0f, 0f, 0f, 1f, 0f, -1f, 0f)
 
+        private const val PREFS = "splatter_xr"
+        private const val KEY_PASSTHROUGH = "passthrough"
+        private const val PIN_PREFIX = "pin:"
+
         @Volatile var pending: Scene? = null
         @Volatile private var current: SplatXrActivity? = null
 
         @JvmStatic external fun nativeClear()
-        @JvmStatic external fun nativeSetPhoto(buffer: ByteBuffer, size: Int, camera: FloatArray)
+        @JvmStatic external fun nativeSetPhoto(buffer: ByteBuffer, size: Int, camera: FloatArray, pin: FloatArray?)
         @JvmStatic external fun nativeSetVideo(
             frames: Array<ByteBuffer>, staticPart: ByteBuffer?, fps: Float, logScaleMin: Float, logScaleRange: Float,
-            camera: FloatArray, hasAudio: Boolean,
+            camera: FloatArray, hasAudio: Boolean, pin: FloatArray?,
         )
+        @JvmStatic external fun nativeSetPassthrough(on: Boolean)
+
+        /** native: the user placed the scene somewhere in the room (null: back to default) */
+        @JvmStatic fun onNativePlacement(m: FloatArray?) {
+            val copy = m?.copyOf()
+            current?.let { a -> a.runOnUiThread { a.savePin(copy) } }
+        }
+
+        /** native: passthrough switched on / off (remembered for next time) */
+        @JvmStatic fun onNativePassthrough(on: Boolean) {
+            current?.let { a -> a.runOnUiThread { a.prefs.edit().putBoolean(KEY_PASSTHROUGH, on).apply() } }
+        }
 
         /** native: a trigger asked for the next (+1) or previous (-1) photo */
         @JvmStatic fun onNativeStep(delta: Int) {
