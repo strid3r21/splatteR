@@ -102,6 +102,21 @@ void main() {
 }
 `;
 
+// Fills whatever the splats left uncovered with the page background, so every pixel ends
+// up opaque. Semi-transparent canvas pixels (rounding at faint splat edges can make
+// colour exceed alpha) flash white when the Quest composites the browser window.
+const BG_VERT = `#version 300 es
+void main() {
+  vec2 p = vec2(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0);
+  gl_Position = vec4(p, 0.0, 1.0);
+}
+`;
+const BG_FRAG = `#version 300 es
+precision mediump float;
+out vec4 fragColor;
+void main() { fragColor = vec4(9.0, 11.0, 16.0, 255.0) / 255.0; }
+`;
+
 /** One eye / view to draw: matrices are for the shader's OpenCV camera convention. */
 export interface ViewParams {
   viewport: [number, number, number, number]; // x, y, w, h in framebuffer pixels
@@ -155,6 +170,8 @@ export class SplatRenderer {
   private rows: number;
   private uniforms: Record<string, WebGLUniformLocation | null> = {};
   private drawCount = 0;
+  private bgProgram: WebGLProgram;
+  private bgVao: WebGLVertexArrayObject;
   private header: FrameHeader | null = null;
 
   constructor(
@@ -175,6 +192,13 @@ export class SplatRenderer {
       throw new Error(`Program link failed: ${gl.getProgramInfoLog(program)}`);
     }
     this.program = program;
+    const bg = gl.createProgram()!;
+    gl.attachShader(bg, compile(gl, gl.VERTEX_SHADER, BG_VERT));
+    gl.attachShader(bg, compile(gl, gl.FRAGMENT_SHADER, BG_FRAG));
+    gl.linkProgram(bg);
+    if (!gl.getProgramParameter(bg, gl.LINK_STATUS)) throw new Error(`Program link failed: ${gl.getProgramInfoLog(bg)}`);
+    this.bgProgram = bg;
+    this.bgVao = gl.createVertexArray()!;
     for (const n of ["u_data", "u_proj", "u_view", "u_focal", "u_viewport", "u_bmin", "u_bext", "u_lsmin", "u_lsrange"]) {
       this.uniforms[n] = gl.getUniformLocation(program, n);
     }
@@ -295,11 +319,24 @@ export class SplatRenderer {
     // Front-to-back "under" blending needs destination alpha to start at 0
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT);
-    if (!this.header || this.drawCount === 0) return;
+    const drawing = Boolean(this.header && this.drawCount > 0);
     for (const v of views) {
       gl.viewport(v.viewport[0], v.viewport[1], v.viewport[2], v.viewport[3]);
-      this.drawView(v);
+      if (drawing) this.drawView(v);
+      this.drawBackground();
     }
+  }
+
+  /** Composite the background "under" the splats: the result is fully opaque. */
+  private drawBackground(): void {
+    const gl = this.gl;
+    gl.useProgram(this.bgProgram);
+    gl.disable(gl.DEPTH_TEST);
+    gl.enable(gl.BLEND);
+    gl.blendFuncSeparate(gl.ONE_MINUS_DST_ALPHA, gl.ONE, gl.ONE_MINUS_DST_ALPHA, gl.ONE);
+    gl.bindVertexArray(this.bgVao);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.bindVertexArray(null);
   }
 
   private drawView(v: ViewParams): void {
@@ -333,5 +370,7 @@ export class SplatRenderer {
     gl.deleteBuffer(this.sizeBuf);
     gl.deleteVertexArray(this.vao);
     gl.deleteProgram(this.program);
+    gl.deleteProgram(this.bgProgram);
+    gl.deleteVertexArray(this.bgVao);
   }
 }

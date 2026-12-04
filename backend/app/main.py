@@ -1489,5 +1489,9 @@ if settings.FRONTEND_DIST_DIR.exists():
         dist_root = settings.FRONTEND_DIST_DIR.resolve()
         candidate = (dist_root / full_path).resolve()
         if full_path and candidate.is_relative_to(dist_root) and candidate.is_file():
+            # hashed assets can be cached; index.html must be re-checked so app web views
+            # (Android / Quest) pick up a new version right after the container updates
+            if candidate.name == "index.html":
+                return FileResponse(candidate, headers={"Cache-Control": "no-cache"})
             return FileResponse(candidate)
-        return FileResponse(dist_root / "index.html")
+        return FileResponse(dist_root / "index.html", headers={"Cache-Control": "no-cache"})

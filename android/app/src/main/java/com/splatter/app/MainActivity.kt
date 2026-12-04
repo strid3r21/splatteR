@@ -110,6 +110,7 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         super.onPause()
+        isResumed = false
         CookieManager.getInstance().flush() // stay logged in
         // PIN lock: cover the app before Android snapshots it for the recent-apps list.
         // Not while our own camera / file picker is up (that returns to the same screen).
@@ -120,8 +121,27 @@ class MainActivity : Activity() {
         }
     }
 
+    private var isResumed = false
+    private var pendingLoadError: String? = null
+
+    private fun showLoadError(msg: String) {
+        if (isFinishing || isDestroyed) return
+        AlertDialog.Builder(this)
+            .setTitle("Can't reach the server")
+            .setMessage(msg)
+            .setPositiveButton("Retry") { _, _ -> web.reload() }
+            .setNeutralButton("Change server") { _, _ -> askServer() }
+            .setCancelable(true)
+            .show()
+    }
+
     override fun onResume() {
         super.onResume()
+        isResumed = true
+        pendingLoadError?.let {
+            pendingLoadError = null
+            showLoadError(it)
+        }
         if (SplatViewerActivity.lockOnReturn) {
             SplatViewerActivity.lockOnReturn = false
             web.evaluateJavascript("window.splatterLock && window.splatterLock()", null)
@@ -315,13 +335,10 @@ class MainActivity : Activity() {
 
         override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
             if (!request.isForMainFrame) return
-            AlertDialog.Builder(this@MainActivity)
-                .setTitle("Can't reach the server")
-                .setMessage("${request.url}\n\n${error.description}\n\nIs the server running and is the phone on the same network (or Tailscale)?")
-                .setPositiveButton("Retry") { _, _ -> web.reload() }
-                .setNeutralButton("Change server") { _, _ -> askServer() }
-                .setCancelable(true)
-                .show()
+            android.util.Log.w("splatter", "page load failed: ${request.url} ${error.errorCode} ${error.description}")
+            val msg = "${request.url}\n\n${error.description}\n\nIs the server running and is this device on the same network (or Tailscale)?"
+            // only while our window is showing (a dialog for a background activity crashes the app)
+            if (isResumed) showLoadError(msg) else pendingLoadError = msg
         }
     }
 
