@@ -1,4 +1,6 @@
-"""FlashWorld: one photo -> a consistent look-around 3D Gaussian scene in one pass."""
+"""FlashWorld runner: one photo -> a consistent look-around 3D Gaussian scene in one pass.
+
+Used by SHARP's extended parallax to fill what the photo can't see."""
 
 from __future__ import annotations
 
@@ -10,15 +12,16 @@ from pathlib import Path
 from typing import Any
 
 from ..config import settings
-from ..models import CameraPreset
-from .base import SplatBackend, check_cancelled, run_cancellable
+from .base import check_cancelled, run_cancellable
 
 logger = logging.getLogger(__name__)
 
 FLASHWORLD_PYTHON = Path(os.getenv("SPLATTER_FLASHWORLD_PYTHON", "/opt/flashworld-venv/bin/python"))
 FLASHWORLD_DIR = Path(os.getenv("SPLATTER_FLASHWORLD_DIR", "/opt/flashworld"))
 WORKER = Path(__file__).with_name("flashworld_worker.py")
-RANGE_DEG = {"subtle": 15.0, "standard": 25.0, "wide": 35.0}
+# Look-around range -> FlashWorld camera sweep (± yaw; pitch is half of it).
+# Past ±35° more of the scene is invented, so it gets softer the further you turn.
+RANGE_DEG = {"subtle": 15.0, "standard": 25.0, "wide": 35.0, "xwide": 45.0, "max": 60.0}
 OOM_EXIT = 3
 
 
@@ -31,53 +34,10 @@ def _cuda_device_count() -> int:
         return 0
 
 
-class FlashWorldBackend(SplatBackend):
-    id = "flashworld"
-    name = "FlashWorld 3D Scene"
-    description = (
-        "Whole scene from one photo in one pass, with consistent fill behind people and past "
-        "the edges. Look-around (not 360°). Personal/non-commercial weights."
-    )
-    recommended_vram_gb = 24
-    scene_type = "scene"
-    # Exported in the photo camera's frame with OpenCV axes, like Apple SHARP
-    default_camera = CameraPreset(
-        camera_up=[0.0, -1.0, 0.0],
-        initial_position=[0.0, 0.0, 0.0],
-        initial_look_at=[0.0, 0.0, 1.0],
-    )
-
-    def check_availability(self) -> tuple[bool, str | None]:
-        if not FLASHWORLD_PYTHON.exists() or not (FLASHWORLD_DIR / "app.py").exists():
-            return False, "FlashWorld is not installed in this image (rebuild it)."
-        return True, None
-
-    def generate(
-        self,
-        image_path: Path,
-        output_ply_path: Path,
-        params: dict[str, Any] | None = None,
-    ) -> None:
-        params = params or {}
-        deg = RANGE_DEG.get(str(params.get("parallax_strength", "standard")), 25.0)
-        meta = run_flashworld(
-            image_path,
-            output_ply_path,
-            gpu_index=int(params.get("gpu_index") or 0),
-            deg=deg,
-            prompt=str(params.get("prompt") or "").strip(),
-            cancel=params.get("_cancel_event"),
-            progress_cb=params.get("_progress_cb"),
-        )
-        depth = float(meta.get("subject_depth") or 1.0)
-        camera_override = params.get("_camera_override")
-        if isinstance(camera_override, dict):
-            camera_override["camera_up"] = [0.0, -1.0, 0.0]
-            camera_override["initial_position"] = [0.0, 0.0, 0.0]
-            camera_override["initial_look_at"] = [0.0, 0.0, round(max(depth, 1e-3), 4)]
-        vlm_meta = params.get("_vlm_meta")
-        if isinstance(vlm_meta, dict):
-            vlm_meta["flashworld"] = meta
+def flashworld_available() -> tuple[bool, str | None]:
+    if not FLASHWORLD_PYTHON.exists() or not (FLASHWORLD_DIR / "app.py").exists():
+        return False, "FlashWorld is not installed in this image (rebuild it)."
+    return True, None
 
 
 def run_flashworld(

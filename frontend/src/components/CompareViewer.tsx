@@ -33,19 +33,21 @@ export function linkCamera(d: Pane, f: Pane, pos: THREE.Vector3, quat: THREE.Qua
   return { pos: mapPoint(pos), quat: rot.clone().multiply(quat), target: mapPoint(target) };
 }
 
+const RANGE_DEG: Record<string, number> = { subtle: 15, standard: 25, wide: 35, xwide: 45, max: 60 };
+
 /** Human summary of the settings that distinguish two runs of the same photo. */
 function describe(scene: SceneRecord): string {
   const p: Record<string, any> = scene.params ?? {};
   const bits: string[] = [];
   if (scene.backend === "sharp") {
-    bits.push(p.extended_parallax ? `extended parallax (${p.parallax_strength ?? "standard"})` : "plain");
+    bits.push(p.extended_parallax ? `extended parallax (±${RANGE_DEG[p.parallax_strength] ?? 25}°)` : "plain");
   } else if (scene.backend === "video_orbit") {
     if (p.orbit_frames) bits.push(`${p.orbit_frames} frames`);
     if (p.iterations) bits.push(`${p.iterations} iters`);
     if (p.train_res) bits.push(`${p.train_res}px`);
     bits.push(p.subject_only ? "subject only" : "full scene");
   } else if (scene.backend === "flashworld") {
-    bits.push(`±${{ subtle: 15, standard: 25, wide: 35 }[p.parallax_strength as string] ?? 25}°`);
+    bits.push(`FlashWorld (retired) ±${RANGE_DEG[p.parallax_strength] ?? 25}°`);
   } else if (scene.backend === "seva_orbit") {
     bits.push("SEVA (retired)");
   }

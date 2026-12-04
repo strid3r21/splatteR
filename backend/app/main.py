@@ -50,7 +50,7 @@ sysstats.prime()
 SCENE_ID_RE = re.compile(r"[0-9a-f]{12}")
 VIDEO_FILE_RE = re.compile(r"manifest\.json|f\d{4}\.sv16|static\.sv16|audio\.m4a")
 VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".webm", ".mkv"}
-PARALLAX_STRENGTHS = {"subtle", "standard", "wide"}
+PARALLAX_STRENGTHS = {"subtle", "standard", "wide", "xwide", "max"}
 
 if not settings.ADMIN_PASSWORD_EXPLICIT:
     logging.getLogger("splatter").warning(
@@ -883,7 +883,6 @@ def _settings_params(
     float_overlays: bool,
     extended_parallax: bool = False,
     parallax_strength: str = "standard",
-    parallax_method: str = "flashworld",
     overlay_mode: str = "",
 ) -> dict[str, Any]:
     return {
@@ -895,7 +894,6 @@ def _settings_params(
         "float_overlays": float_overlays,
         "extended_parallax": extended_parallax,
         "parallax_strength": parallax_strength if parallax_strength in PARALLAX_STRENGTHS else "standard",
-        "parallax_method": parallax_method if parallax_method in ("flashworld", "anypaint") else "flashworld",
         # "remove" | "float" | "keep" | "auto"; empty = legacy float_overlays checkbox
         "overlay_mode": overlay_mode if overlay_mode in ("remove", "float", "keep", "auto")
         else ("float" if float_overlays else "auto"),
@@ -917,7 +915,6 @@ async def generate_scene(
     float_overlays: bool = Form(default=True),
     extended_parallax: bool = Form(default=False),
     parallax_strength: str = Form(default="standard"),
-    parallax_method: str = Form(default="flashworld"),
     overlay_mode: str = Form(default=""),
     user: UserRecord = Depends(get_current_user),
 ) -> SceneRecord:
@@ -956,7 +953,7 @@ async def generate_scene(
 
     params = _settings_params(
         seed, prompt, _requested_gpu(gpu, gpu_index), use_vlm, vlm_model, float_overlays,
-        extended_parallax, parallax_strength, parallax_method, overlay_mode,
+        extended_parallax, parallax_strength, overlay_mode,
     )
     return _queue_scene(
         scene_id,
@@ -1117,7 +1114,6 @@ async def retry_scene(
     orbit_background: str = Form(default=""),
     extended_parallax: bool = Form(default=False),
     parallax_strength: str = Form(default="standard"),
-    parallax_method: str = Form(default="flashworld"),
     overlay_mode: str = Form(default=""),
     fps: int = Form(default=24),
     start_s: float = Form(default=0.0),
@@ -1174,7 +1170,7 @@ async def retry_scene(
 
     params = _settings_params(
         seed, prompt, _requested_gpu(gpu, gpu_index), use_vlm, vlm_model, float_overlays,
-        extended_parallax, parallax_strength, parallax_method, overlay_mode,
+        extended_parallax, parallax_strength, overlay_mode,
     )
     params["retry_of"] = scene_id
     return _queue_scene(

@@ -206,7 +206,6 @@ class VlmClient:
             f"User context / instructions: {user_prompt or '(none)'}\n\n"
             "Return JSON with:\n"
             '- "scene_type": one of "outdoor_group", "outdoor_scene", "indoor_room", "single_object"\n'
-            '- "recommended_backend": one of "sharp", "flashworld"\n'
             '- "elevation_deg": ideal camera elevation angle in degrees (float, e.g. 0 to 15)\n'
             '- "fov_deg": estimated horizontal FOV in degrees (float, e.g. 45 to 75)\n'
             '- "surroundings_description": 1-sentence description of environment & lighting\n'

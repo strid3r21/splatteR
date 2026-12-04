@@ -130,6 +130,7 @@ export const GalleryModal: React.FC<GalleryModalProps> = ({
     imported: "Imported .ply",
     composite: "Combined splat",
     seva_orbit: "SEVA 360° (retired)",
+    flashworld: "FlashWorld 3D Scene (retired)",
     demo: "Quick Preview (retired)",
     trellis: "TRELLIS (retired)",
   };

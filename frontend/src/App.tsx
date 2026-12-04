@@ -223,7 +223,6 @@ export const App: React.FC = () => {
     floatOverlays: opts.floatOverlays,
     extendedParallax: opts.extendedParallax,
     parallaxStrength: opts.parallaxStrength,
-    parallaxMethod: opts.parallaxMethod,
     overlayMode: opts.overlayMode,
   });
 

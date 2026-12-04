@@ -67,7 +67,6 @@ export interface GenerateOptions {
   floatOverlays: boolean;
   extendedParallax: boolean;
   parallaxStrength: string;
-  parallaxMethod: string;
   overlayMode: string;
 }
 
@@ -122,7 +121,6 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
   const [subjectOnly, setSubjectOnly] = useState(true);
   const [extendedParallax, setExtendedParallax] = useState(true);
   const [parallaxStrength, setParallaxStrength] = useState("standard");
-  const [parallaxMethod, setParallaxMethod] = useState("flashworld");
   const [overlayMode, setOverlayMode] = useState("remove");
   const [dragOver, setDragOver] = useState(false);
   const [videoFps, setVideoFps] = useState(24);
@@ -182,9 +180,9 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
     if (typeof p.use_vlm === "boolean") setUseVlm(p.use_vlm);
     if (typeof p.vlm_model === "string" && p.vlm_model) setVlmModel(p.vlm_model);
     setSubjectOnly(typeof p.subject_only === "boolean" ? p.subject_only : true);
-    setExtendedParallax(p.extended_parallax === true);
+    // Scenes from the old standalone FlashWorld method retry as SHARP + extended parallax
+    setExtendedParallax(p.extended_parallax === true || retrySource.backend === "flashworld");
     if (typeof p.parallax_strength === "string") setParallaxStrength(p.parallax_strength);
-    if (p.parallax_method === "flashworld" || p.parallax_method === "anypaint") setParallaxMethod(p.parallax_method);
     if (typeof p.overlay_mode === "string" && p.overlay_mode) setOverlayMode(p.overlay_mode);
     else if (typeof p.float_overlays === "boolean") setOverlayMode(p.float_overlays ? "float" : "auto");
     if (backends.some((b) => b.id === retrySource.backend)) {
@@ -305,7 +303,6 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
       vlmModel: vlmModel.trim(),
       extendedParallax: selectedBackend === "sharp" && extendedParallax,
       parallaxStrength,
-      parallaxMethod,
       overlayMode,
       floatOverlays: overlayMode === "float",
     };
@@ -761,58 +758,26 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
           </p>
           {extendedParallax && (
             <div className="field-group">
-              <label htmlFor="parallax-method">Fill with</label>
-              <select
-                id="parallax-method"
-                value={parallaxMethod}
-                onChange={(e) => setParallaxMethod(e.target.value)}
-              >
-                <option value="flashworld">FlashWorld · consistent from every angle (recommended)</option>
-                <option value="anypaint">MOSS AnyPaint · 4 separately inpainted views</option>
-              </select>
-              <p className="field-hint">
-                {parallaxMethod === "flashworld"
-                  ? "About 4 minutes on a 3090; uses both GPUs when free. First use downloads ~50 GB."
-                  : "About a minute on a 3090; first use downloads ~30 GB and needs a ~20 GB GPU."}
-              </p>
-            </div>
-          )}
-          {extendedParallax && (
-            <div className="field-group">
               <label htmlFor="parallax-select">Look-around range</label>
               <select
                 id="parallax-select"
                 value={parallaxStrength}
                 onChange={(e) => setParallaxStrength(e.target.value)}
               >
-                <option value="subtle">Subtle · ±{parallaxMethod === "flashworld" ? 15 : 10}°</option>
-                <option value="standard">Standard · ±{parallaxMethod === "flashworld" ? 25 : 15}°</option>
-                <option value="wide">Wide · ±{parallaxMethod === "flashworld" ? 35 : 22}°</option>
+                <option value="subtle">Subtle · ±15°</option>
+                <option value="standard">Standard · ±25°</option>
+                <option value="wide">Wide · ±35°</option>
+                <option value="xwide">Extra wide · ±45°</option>
+                <option value="max">Maximum · ±60°</option>
               </select>
+              <p className="field-hint">
+                {parallaxStrength === "xwide" || parallaxStrength === "max"
+                  ? "Past ±35° more of the scene is invented, so the fill gets softer the further you turn. "
+                  : ""}
+                About 4 minutes on a 3090; uses both GPUs when free. First use downloads ~50 GB.
+              </p>
             </div>
           )}
-        </div>
-      )}
-
-      {selectedBackend === "flashworld" && (
-        <div className="extra-options">
-          <div className="field-group">
-            <label htmlFor="fw-range-select">Look-around range</label>
-            <select
-              id="fw-range-select"
-              value={parallaxStrength}
-              onChange={(e) => setParallaxStrength(e.target.value)}
-            >
-              <option value="subtle">Subtle · ±15°</option>
-              <option value="standard">Standard · ±25°</option>
-              <option value="wide">Wide · ±35°</option>
-            </select>
-          </div>
-          <p className="field-hint">
-            Generates the whole scene, including what's hidden behind people and past the
-            edges, in one consistent pass. First use downloads ~50 GB; needs ~25 GB of free
-            system RAM while loading and uses both GPUs when they're free.
-          </p>
         </div>
       )}
 

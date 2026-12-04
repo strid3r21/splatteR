@@ -8,7 +8,7 @@
   <Privileged>false</Privileged>
   <Support>https://github.com/strid3r21/splatteR/issues</Support>
   <Project>https://github.com/strid3r21/splatteR</Project>
-  <Overview>splatteR — Image-to-3D Gaussian Splat studio with an interactive WebGL 3D viewer. Apple SHARP scenes with FlashWorld / MOSS extended parallax, FlashWorld scenes, orbit-video reconstruction and 3D video (with VR playback), with in-app GPU selection for multi-GPU systems.</Overview>
+  <Overview>splatteR — Image-to-3D Gaussian Splat studio with an interactive WebGL 3D viewer. Apple SHARP scenes with FlashWorld extended parallax, orbit-video reconstruction and 3D video (with VR playback), with in-app GPU selection for multi-GPU systems.</Overview>
   <Category>MediaApp:Photos Tools:</Category>
   <WebUI>http://[IP]:[PORT:7077]/</WebUI>
   <TemplateURL>https://raw.githubusercontent.com/strid3r21/splatteR/main/unraid/splatter-unraid.xml</TemplateURL>
@@ -31,5 +31,5 @@
   <Config Name="VLM Model Alias" Target="SPLATTER_VLM_MODEL" Default="" Mode="" Description="Default Vision-LLM model name in llama-swap (e.g. qwen2.5-vl-7b)" Type="Variable" Display="always" Required="false" Mask="false"></Config>
   <Config Name="VLM API Key" Target="SPLATTER_VLM_API_KEY" Default="" Mode="" Description="Bearer API key for your llama-swap / VLM endpoint (optional if unauthenticated)" Type="Variable" Display="always" Required="false" Mask="true"></Config>
   <Config Name="NVIDIA Visible Devices" Target="NVIDIA_VISIBLE_DEVICES" Default="all" Mode="" Description="Use 'all' to select between both RTX 3090s in the Web UI, or paste a single GPU UUID to pin one card" Type="Variable" Display="always" Required="true" Mask="false">all</Config>
-  <Config Name="Default Backend" Target="SPLATTER_DEFAULT_BACKEND" Default="sharp" Mode="" Description="Default photo method: sharp or flashworld" Type="Variable" Display="always" Required="false" Mask="false">sharp</Config>
+  <Config Name="Default Backend" Target="SPLATTER_DEFAULT_BACKEND" Default="sharp" Mode="" Description="Default photo method (sharp)" Type="Variable" Display="always" Required="false" Mask="false">sharp</Config>
 </Container>

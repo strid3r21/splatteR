@@ -1,5 +1,5 @@
 services:
-  # Apple SHARP / FlashWorld scenes, orbit videos and 3D video (GPU)
+  # Apple SHARP scenes (FlashWorld extended parallax), orbit videos and 3D video (GPU)
   splatter:
     build:
       context: .

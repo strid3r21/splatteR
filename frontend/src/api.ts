@@ -152,7 +152,6 @@ export interface SceneSettings {
   floatOverlays?: boolean;
   extendedParallax?: boolean;
   parallaxStrength?: string;
-  parallaxMethod?: string;
   overlayMode?: string;
 }
 
@@ -167,7 +166,6 @@ function appendSettings(form: FormData, opts: SceneSettings): void {
   if (opts.floatOverlays !== undefined) form.append("float_overlays", String(opts.floatOverlays));
   if (opts.extendedParallax !== undefined) form.append("extended_parallax", String(opts.extendedParallax));
   if (opts.parallaxStrength) form.append("parallax_strength", opts.parallaxStrength);
-  if (opts.parallaxMethod) form.append("parallax_method", opts.parallaxMethod);
   if (opts.overlayMode) form.append("overlay_mode", opts.overlayMode);
 }
 

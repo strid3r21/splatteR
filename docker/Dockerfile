@@ -79,34 +79,8 @@ RUN git clone https://github.com/DepthAnything/Video-Depth-Anything.git /opt/vid
     pip install easydict && \
     cd /opt/video-depth-anything && python -c "import sys; sys.path.insert(0, '.'); from video_depth_anything.video_depth import VideoDepthAnything; print('Video Depth Anything import OK')"
 
-# MOSS-Image + community AnyPaint adapter (inpainting for SHARP "extended parallax").
-# It needs transformers 5.x and a pinned DiffSynth-Studio, which would break the app env,
-# and its DiffSynth deps need torch >= 2.10, so it gets a fully separate venv with its own
-# torch (cu128 wheels, same driver requirement as the app) and no PIP_CONSTRAINT.
-# Runtime code and adapter are pinned to one revision and checked against its SHA256SUMS;
-# the runtime pins the base model and DMD2 weights (downloaded on first use) by revision.
-ARG ANYPAINT_REV=7edba8f26d216f5260a940c6de9e43bfa52df60f
-RUN python3.11 -m venv /opt/moss-venv && \
-    env -u PIP_CONSTRAINT /opt/moss-venv/bin/pip install --upgrade pip && \
-    env -u PIP_CONSTRAINT /opt/moss-venv/bin/pip install --index-url https://download.pytorch.org/whl/cu128 \
-        "torch>=2.10" torchvision && \
-    env -u PIP_CONSTRAINT /opt/moss-venv/bin/pip install "transformers==5.5.3" "peft==0.18.1" "optimum-quanto==0.2.4" \
-        "accelerate>=1.12" "safetensors>=0.6" numpy "Pillow>=10.1" opencv-python-headless huggingface_hub \
-        "diffsynth @ git+https://github.com/modelscope/DiffSynth-Studio.git@55fdfb23987672528d2cf71f4a9d44aba44c1863" && \
-    python -c "from huggingface_hub import hf_hub_download as d; [d('yijunwang2/moss-anypaint', f, revision='${ANYPAINT_REV}', local_dir='/opt/moss-anypaint') for f in ('__init__.py','_adapters.py','anypaint.py','moss_model.py','pipeline.py','runtime_lock.json','moss_anypaint_rank32.safetensors','LICENSE','NOTICE')]" && \
-    cd /opt/moss-anypaint && rm -rf .cache && printf '%s\n' \
-      "4fc8bba2f0bf8b1e04fbc526b0224c917465e6bcd2642c556f8ed170d0195f83  __init__.py" \
-      "0e52fcfe698cf208d79d920b7e12028c492e574291d6ba14c389be9b9bd8c419  _adapters.py" \
-      "470f62b5618dce00e6276229745bfaca6345fb0d07c51f9fc0e569fea402c280  anypaint.py" \
-      "26369b9224abc884af9fa6544d23ca24a9d07bcf7a39acd1b34d392070ccccbb  moss_model.py" \
-      "cc93490a8392a1406cefc8d15254eae8afaf1695b8ccab829f40a29623178ca1  pipeline.py" \
-      "c2df322ef7158af7b847c62290ca2862fc30e50e43d422ed7b33fd00f6586a4c  runtime_lock.json" \
-      "151701bc1a4f572bb62af22e4bc2c6db5b3a755b95c1ae93ad1a388d1ec17078  moss_anypaint_rank32.safetensors" \
-      | sha256sum -c - && \
-    cd /opt/moss-anypaint && /opt/moss-venv/bin/python -c "import torch, transformers; print('moss torch', torch.__version__, torch.version.cuda); from diffsynth.pipelines.moss_image import MOSSImagePipeline, MOSSImageUnit_PromptEmbedder; import pipeline, moss_model, _adapters, anypaint; from optimum.quanto import qfloat8; print('AnyPaint runtime OK, transformers', transformers.__version__)" && \
-    python -c "import transformers; print('system transformers', transformers.__version__)"
-
-# FlashWorld (ICLR 2026): one photo -> consistent look-around 3DGS scene in one pass.
+# FlashWorld (ICLR 2026): one photo -> consistent look-around 3DGS scene in one pass
+# (the fill for SHARP "extended parallax").
 # Code Apache-2.0; its checkpoint (downloaded on first use, pinned in the worker) is
 # CC-BY-NC-SA-4.0 (personal use). Needs torch 2.6 + a pinned diffusers commit, so it gets
 # its own venv. gsplat is installed for JIT compile (cached under /cache on first run).
