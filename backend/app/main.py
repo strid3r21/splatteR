@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import math
+import os
 import re
 import shutil
 import subprocess
@@ -923,6 +924,7 @@ def _settings_params(
     extended_parallax: bool = False,
     parallax_strength: str = "standard",
     overlay_mode: str = "",
+    keep_intermediates: bool = False,
 ) -> dict[str, Any]:
     return {
         "seed": seed,
@@ -933,6 +935,8 @@ def _settings_params(
         "float_overlays": float_overlays,
         "extended_parallax": extended_parallax,
         "parallax_strength": parallax_strength if parallax_strength in PARALLAX_STRENGTHS else "standard",
+        # extended parallax: keep SHARP's and FlashWorld's outputs for replaying the merge
+        "keep_intermediates": bool(keep_intermediates and extended_parallax),
         # "remove" | "float" | "keep" | "auto"; empty = legacy float_overlays checkbox
         "overlay_mode": overlay_mode if overlay_mode in ("remove", "float", "keep", "auto")
         else ("float" if float_overlays else "auto"),
@@ -955,6 +959,7 @@ async def generate_scene(
     extended_parallax: bool = Form(default=False),
     parallax_strength: str = Form(default="standard"),
     overlay_mode: str = Form(default=""),
+    keep_intermediates: bool = Form(default=False),
     user: UserRecord = Depends(get_current_user),
 ) -> SceneRecord:
     chosen_backend_id = _resolve_backend(backend)
@@ -992,7 +997,7 @@ async def generate_scene(
 
     params = _settings_params(
         seed, prompt, _requested_gpu(gpu, gpu_index), use_vlm, vlm_model, float_overlays,
-        extended_parallax, parallax_strength, overlay_mode,
+        extended_parallax, parallax_strength, overlay_mode, keep_intermediates,
     )
     return _queue_scene(
         scene_id,
@@ -1154,6 +1159,7 @@ async def retry_scene(
     extended_parallax: bool = Form(default=False),
     parallax_strength: str = Form(default="standard"),
     overlay_mode: str = Form(default=""),
+    keep_intermediates: bool = Form(default=False),
     fps: int = Form(default=24),
     start_s: float = Form(default=0.0),
     duration_s: float = Form(default=MAX_DURATION_S),
@@ -1209,7 +1215,7 @@ async def retry_scene(
 
     params = _settings_params(
         seed, prompt, _requested_gpu(gpu, gpu_index), use_vlm, vlm_model, float_overlays,
-        extended_parallax, parallax_strength, overlay_mode,
+        extended_parallax, parallax_strength, overlay_mode, keep_intermediates,
     )
     params["retry_of"] = scene_id
     return _queue_scene(
@@ -1357,6 +1363,43 @@ def get_scene_diagnostics(
         content=buf.getvalue(),
         media_type="application/zip",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@app.get("/api/scenes/{scene_id}/intermediates.zip")
+def get_scene_intermediates(
+    scene_id: str, user: UserRecord = Depends(get_current_user)
+) -> FileResponse:
+    """Extended parallax inputs kept for replaying the merge offline: SHARP's splats
+    (sharp.npz), FlashWorld's scene (flashworld.ply), their settings, plus the photo and
+    log. Replay: python -m backend.app.backends.extended_parallax replay DIR"""
+    import tempfile
+    import zipfile
+
+    from starlette.background import BackgroundTask
+
+    record = _get_owned_scene(scene_id, user)
+    scene_dir = storage.scene_dir(scene_id)
+    keep_dir = scene_dir / "intermediates"
+    if not keep_dir.is_dir():
+        raise HTTPException(status_code=404, detail="No intermediate files were kept for this scene.")
+    tmp = tempfile.NamedTemporaryFile(prefix="splatter_intermediates_", suffix=".zip", delete=False)
+    tmp.close()
+    with zipfile.ZipFile(tmp.name, "w", compression=zipfile.ZIP_STORED) as zf:
+        zf.writestr("scene.json", record.model_dump_json(indent=2))
+        for f in sorted(keep_dir.iterdir()):
+            if f.is_file() and not f.is_symlink():
+                zf.write(f, f"intermediates/{f.name}")
+        for name in (JOB_LOG_NAME, "debug_views.jpg"):
+            if (scene_dir / name).is_file():
+                zf.write(scene_dir / name, name)
+        image = storage.get_image_path(scene_id)
+        if image is not None:
+            zf.write(image, image.name)
+    filename = f"{_safe_download_name(record.name)}-{scene_id}-intermediates.zip"
+    return FileResponse(
+        tmp.name, media_type="application/zip", filename=filename,
+        background=BackgroundTask(os.unlink, tmp.name),
     )
 
 

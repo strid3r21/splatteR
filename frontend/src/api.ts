@@ -153,6 +153,8 @@ export interface SceneSettings {
   extendedParallax?: boolean;
   parallaxStrength?: string;
   overlayMode?: string;
+  /** extended parallax: keep SHARP's and FlashWorld's outputs for replaying the merge */
+  keepIntermediates?: boolean;
 }
 
 function appendSettings(form: FormData, opts: SceneSettings): void {
@@ -167,11 +169,13 @@ function appendSettings(form: FormData, opts: SceneSettings): void {
   if (opts.extendedParallax !== undefined) form.append("extended_parallax", String(opts.extendedParallax));
   if (opts.parallaxStrength) form.append("parallax_strength", opts.parallaxStrength);
   if (opts.overlayMode) form.append("overlay_mode", opts.overlayMode);
+  if (opts.keepIntermediates) form.append("keep_intermediates", "true");
 }
 
 /** Per-scene diagnostics: the generation log, and a zip with log + debug images. */
 export const sceneLogUrl = (id: string) => `/api/scenes/${id}/log`;
 export const sceneDiagnosticsUrl = (id: string) => `/api/scenes/${id}/diagnostics.zip`;
+export const sceneIntermediatesUrl = (id: string) => `/api/scenes/${id}/intermediates.zip`;
 
 /** A photo/video from the server's media folder is sent as its path instead of uploaded. */
 export async function generateScene(opts: SceneSettings & { file: File; mediaPath?: string }): Promise<SceneRecord> {

@@ -24,7 +24,7 @@ import {
 import type { SceneRecord } from "../types";
 import { requestVrSession, useVrSupport, type Vec3 } from "../xr";
 import { VideoSplatPlayer } from "./VideoSplatPlayer";
-import { sceneDiagnosticsUrl, sceneLogUrl, type ScenePatch } from "../api";
+import { sceneDiagnosticsUrl, sceneIntermediatesUrl, sceneLogUrl, type ScenePatch } from "../api";
 import { FastSplatView, type FastViewHandle, type FastViewStats } from "./FastSplatView";
 import { isPhone, preferredQuality, qualityOptions, setPreferredQuality, type ViewerQuality } from "../perf";
 
@@ -762,6 +762,18 @@ export const SplatViewer: React.FC<SplatViewerProps> = ({ scene, onCancel, onRet
             <FileText size={15} />
             <span>Logs</span>
           </a>
+
+          {scene.params?.keep_intermediates === true && scene.status === "completed" && (
+            <a
+              className="toolbar-btn"
+              href={sceneIntermediatesUrl(scene.id)}
+              download
+              title="SHARP's and FlashWorld's outputs before merging (.zip, ~250 MB), for replaying the merge"
+            >
+              <FileText size={15} />
+              <span>Intermediates</span>
+            </a>
+          )}
 
           {scene.vlm_analysis && (
             <button

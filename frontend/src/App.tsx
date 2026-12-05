@@ -229,6 +229,7 @@ export const App: React.FC = () => {
     extendedParallax: opts.extendedParallax,
     parallaxStrength: opts.parallaxStrength,
     overlayMode: opts.overlayMode,
+    keepIntermediates: opts.keepIntermediates,
   });
 
   const submitScene = async (create: () => Promise<SceneRecord>, failMsg: string) => {

@@ -67,6 +67,7 @@ export interface GenerateOptions {
   floatOverlays: boolean;
   extendedParallax: boolean;
   parallaxStrength: string;
+  keepIntermediates: boolean;
   overlayMode: string;
 }
 
@@ -121,6 +122,7 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
   const [subjectOnly, setSubjectOnly] = useState(true);
   const [extendedParallax, setExtendedParallax] = useState(true);
   const [parallaxStrength, setParallaxStrength] = useState("standard");
+  const [keepIntermediates, setKeepIntermediates] = useState(false);
   const [overlayMode, setOverlayMode] = useState("remove");
   const [dragOver, setDragOver] = useState(false);
   const [videoFps, setVideoFps] = useState(24);
@@ -183,6 +185,7 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
     // Scenes from the old standalone FlashWorld method retry as SHARP + extended parallax
     setExtendedParallax(p.extended_parallax === true || retrySource.backend === "flashworld");
     if (typeof p.parallax_strength === "string") setParallaxStrength(p.parallax_strength);
+    setKeepIntermediates(p.keep_intermediates === true);
     if (typeof p.overlay_mode === "string" && p.overlay_mode) setOverlayMode(p.overlay_mode);
     else if (typeof p.float_overlays === "boolean") setOverlayMode(p.float_overlays ? "float" : "auto");
     if (backends.some((b) => b.id === retrySource.backend)) {
@@ -303,6 +306,7 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
       vlmModel: vlmModel.trim(),
       extendedParallax: selectedBackend === "sharp" && extendedParallax,
       parallaxStrength,
+      keepIntermediates: selectedBackend === "sharp" && extendedParallax && keepIntermediates,
       overlayMode,
       floatOverlays: overlayMode === "float",
     };
@@ -782,6 +786,16 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
                 About 4 minutes on a 3090; uses both GPUs when free. First use downloads ~50 GB.
               </p>
             </div>
+          )}
+          {extendedParallax && (
+            <label className="check-row" style={{ marginTop: 8 }}>
+              <input
+                type="checkbox"
+                checked={keepIntermediates}
+                onChange={(e) => setKeepIntermediates(e.target.checked)}
+              />
+              <span>Keep intermediate files (SHARP + FlashWorld outputs, ~250 MB, for tuning the merge)</span>
+            </label>
           )}
         </div>
       )}
