@@ -783,7 +783,7 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
                   : parallaxStrength === "xwide" || parallaxStrength === "max"
                     ? "Past ±35° more of the scene is invented, so the fill gets softer the further you turn. "
                     : ""}
-                About 4 minutes on a 3090; uses both GPUs when free. First use downloads ~50 GB.
+                About 4 minutes on a 3090; uses both GPUs when free. First use downloads ~33 GB.
               </p>
             </div>
           )}

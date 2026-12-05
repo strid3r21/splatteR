@@ -123,7 +123,7 @@ def focal_px(img, w: int, h: int) -> float:
 # transformer plus a fully read 21 GB checkpoint), which can freeze an Unraid host
 # (no container memory limit, OS in RAM). With the patches below it is ~25 GB.
 MIN_FREE_RAM_GB = 30.0
-FIRST_RUN_DISK_GB = 70.0  # ~50 GB of downloads plus headroom
+FIRST_RUN_DISK_GB = 50.0  # ~33 GB of downloads plus headroom
 
 
 def available_ram_gb() -> float | None:
@@ -158,11 +158,41 @@ def available_ram_gb() -> float | None:
     return avail
 
 
+WAN_REPO = "Wan-AI/Wan2.2-TI2V-5B-Diffusers"
+
+
+def wan_transformer_without_weights(klass, torch, model_id=WAN_REPO, subfolder="transformer"):
+    """Build Wan2.2's transformer from its config.json alone, with uninitialized weights.
+
+    FlashWorld then loads its own checkpoint into it with a strict load_state_dict, which
+    overwrites every weight, so Wan's 18.6 GB of transformer weights are never used and
+    needn't be downloaded. Dtypes match from_pretrained(torch_dtype=bf16): bf16, except
+    the modules diffusers keeps in fp32. Buffers (rope tables) are built normally.
+    """
+    from accelerate import init_empty_weights
+
+    config = klass.load_config(model_id, subfolder=subfolder)
+    with init_empty_weights():  # parameters on the meta device, buffers real
+        model = klass.from_config(config)
+    keep_fp32 = tuple(getattr(klass, "_keep_in_fp32_modules", None) or ())
+    for mod_name, module in model.named_modules():
+        for name, param in list(module._parameters.items()):
+            if param is None:
+                continue
+            full = f"{mod_name}.{name}" if mod_name else name
+            dtype = torch.float32 if any(k in full for k in keep_fp32) else torch.bfloat16
+            module._parameters[name] = torch.nn.Parameter(
+                torch.empty(param.shape, dtype=dtype), requires_grad=False
+            )
+    return model.eval()
+
+
 def _lower_ram_loading(fw_app, torch) -> None:
     """Load FlashWorld with ~25 GB peak RAM instead of ~60 GB, without editing its code.
 
-    - UMT5 text encoder and Wan transformer load in bf16 (their stored precision) instead
-      of being expanded to fp32; the transformer is converted to fp8 right after anyway.
+    - UMT5 text encoder loads in bf16 (its stored precision) instead of being expanded to
+      fp32. Wan's transformer is built from its config only (FlashWorld's checkpoint
+      replaces all its weights) in bf16; it is converted to fp8 right after anyway.
     - The 21 GB FlashWorld checkpoint is memory-mapped instead of read into RAM.
     """
     def force_bf16(cls):
@@ -176,7 +206,11 @@ def _lower_ram_loading(fw_app, torch) -> None:
         cls.from_pretrained = classmethod(from_pretrained)
 
     force_bf16(fw_app.UMT5EncoderModel)
-    force_bf16(fw_app.WanTransformer3DModel)
+
+    def transformer_from_config(klass, model_id, subfolder=None, **kwargs):
+        return wan_transformer_without_weights(klass, torch, model_id, subfolder)
+
+    fw_app.WanTransformer3DModel.from_pretrained = classmethod(transformer_from_config)
 
     original_load = torch.load
 
@@ -301,27 +335,33 @@ def _main() -> int:
 
     # Refuse to start a big first download onto a nearly full disk: on Unraid the
     # appdata pool usually also holds docker.img, and filling it hangs Docker.
-    missing = [
-        (repo, fname, rev) for repo, fname, rev in (
-            (CKPT_REPO, "model.ckpt", CKPT_REV),
-            ("Wan-AI/Wan2.2-TI2V-5B-Diffusers", "transformer/diffusion_pytorch_model-00001-of-00005.safetensors", None),
-            ("Wan-AI/Wan2.2-TI2V-5B-Diffusers", "text_encoder/model-00001-of-00003.safetensors", None),
-        )
+    # (repo, file that marks the part as downloaded, revision, approx GB)
+    # (repo, file that marks the part as downloaded, revision, approx GB). Wan's
+    # transformer weights aren't needed: see wan_transformer_without_weights.
+    wan = WAN_REPO
+    parts = (
+        (CKPT_REPO, "model.ckpt", CKPT_REV, 19.5),
+        (wan, "text_encoder/model-00003-of-00003.safetensors", None, 10.6),
+        (wan, "vae/diffusion_pytorch_model.safetensors", None, 2.6),
+    )
+    missing_gb = sum(
+        gb for repo, fname, rev, gb in parts
         if not isinstance(try_to_load_from_cache(repo, fname, revision=rev), str)
-    ]
-    if missing:
+    )
+    if missing_gb:
         cache_dir = Path(os.environ.get("HF_HOME", Path.home() / ".cache" / "huggingface"))
         cache_dir.mkdir(parents=True, exist_ok=True)
         free = shutil.disk_usage(cache_dir).free / 2**30
-        if free < FIRST_RUN_DISK_GB:
+        need = missing_gb + (FIRST_RUN_DISK_GB - 32.7)
+        if free < need:
             print(
-                f"ERROR FlashWorld must download ~50 GB of models but only {free:.0f} GB is free "
-                f"on the model cache disk ({cache_dir}); it needs {FIRST_RUN_DISK_GB:.0f} GB. "
+                f"ERROR FlashWorld must download ~{missing_gb:.0f} GB of models but only {free:.0f} GB is free "
+                f"on the model cache disk ({cache_dir}); it needs {need:.0f} GB. "
                 "Free space on the pool holding appdata (it usually also holds docker.img).",
                 flush=True,
             )
             return 4
-        print(f"First run: downloading models ({free:.0f} GB free on the cache disk)", flush=True)
+        print(f"Downloading ~{missing_gb:.0f} GB of models ({free:.0f} GB free on the cache disk)", flush=True)
 
     avail = available_ram_gb()
     if avail is not None and avail < MIN_FREE_RAM_GB:
@@ -332,7 +372,9 @@ def _main() -> int:
         )
         return 4
     progress(
-        "Loading FlashWorld (Wan2.2-5B; first run downloads ~50 GB)"
+        "Loading FlashWorld (Wan2.2-5B"
+        + (f"; downloading ~{missing_gb:.0f} GB of models first" if missing_gb else "")
+        + ")"
         + (f", {avail:.0f} GB RAM free" if avail is not None else "")
         + "..."
     )

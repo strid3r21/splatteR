@@ -582,7 +582,7 @@ def _flashworld_fill(
     orbit = strength == ORBIT
     scene_dir = output_ply_path.parent
 
-    report(15, "Running FlashWorld for a consistent fill (first run downloads ~50 GB)...")
+    report(15, "Running FlashWorld for a consistent fill...")
     fw_ply = tmp_dir / "flashworld.ply"
     fw_meta = run_flashworld(
         image_path, fw_ply, gpu_index=gpu_index, deg=360.0 if orbit else RANGE_DEG.get(strength, 25.0),
