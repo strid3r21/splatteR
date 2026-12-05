@@ -235,15 +235,42 @@ def load_patched_app():
     return module
 
 
+def free_vram_gib(torch, i: int) -> float | None:
+    """Free memory on visible GPU i, or None if it can't even be opened (a GPU that is
+    completely full fails here: creating the CUDA context itself runs out of memory)."""
+    try:
+        free, _total = torch.cuda.mem_get_info(i)
+        return free / 2**30
+    except RuntimeError:
+        return None
+
+
 def vram_report(torch) -> str:
     parts = []
     for i in range(torch.cuda.device_count()):
-        free, total = torch.cuda.mem_get_info(i)
-        parts.append(f"cuda:{i} {free / 2**30:.1f}/{total / 2**30:.1f} GiB free")
+        free = free_vram_gib(torch, i)
+        parts.append(f"cuda:{i} " + (f"{free:.1f} GiB free" if free is not None else "full (can't be opened)"))
     return ", ".join(parts) or "no CUDA device"
 
 
+# The VAE + 3D decoder on the second GPU need several GB; below this, use one GPU.
+SPLIT_MIN_FREE_GIB = 8.0
+# Below this on the main GPU before anything loads, something else is using it.
+MAIN_MIN_FREE_GIB = 4.0
+
+
 def main() -> int:
+    """Run the worker; any CUDA out-of-memory exits 3 so the caller tries its next mode."""
+    try:
+        return _main()
+    except RuntimeError as exc:  # torch.OutOfMemoryError is a RuntimeError too
+        if "out of memory" not in str(exc).lower():
+            raise
+        print(f"ERROR CUDA out of memory: {str(exc).splitlines()[0]}", flush=True)
+        return 3
+
+
+def _main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--image", type=Path, required=True)
     ap.add_argument("--out-ply", type=Path, required=True)
@@ -310,12 +337,30 @@ def main() -> int:
         + "..."
     )
     t0 = time.time()
+    print(f"VRAM at start: {vram_report(torch)}", flush=True)
+    main_free = free_vram_gib(torch, 0)
+    if main_free is None or main_free < MAIN_MIN_FREE_GIB:
+        print(
+            "ERROR CUDA out of memory before loading: the chosen GPU is busy "
+            + (f"(only {main_free:.1f} GiB free)" if main_free is not None else "(completely full)")
+            + "; another job or program (e.g. a VLM server) is using it",
+            flush=True,
+        )
+        return 3
     if args.split_gpus:
         if torch.cuda.device_count() < 2:
-            print("ERROR --split-gpus needs two visible GPUs", flush=True)
-            return 4
+            print("ERROR CUDA out of memory: --split-gpus needs two visible GPUs", flush=True)
+            return 3
+        other_free = free_vram_gib(torch, 1)
+        if other_free is None or other_free < SPLIT_MIN_FREE_GIB:
+            print(
+                "ERROR CUDA out of memory: the second GPU is busy "
+                + (f"(only {other_free:.1f} GiB free)" if other_free is not None else "(completely full)")
+                + "; using one GPU instead",
+                flush=True,
+            )
+            return 3
         os.environ["FLASHWORLD_VAE_DEVICE"] = "cuda:1"
-    print(f"VRAM at start: {vram_report(torch)}", flush=True)
     fw_app = load_patched_app()  # pinned FlashWorld code (+ VAE device patch)
     GenerationSystem = fw_app.GenerationSystem
 
