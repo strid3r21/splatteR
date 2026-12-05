@@ -39,7 +39,7 @@ logger = logging.getLogger(__name__)
 
 PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 SERVER_INFO = {"name": "splatteR", "title": "splatteR", "version": "1.0.0"}
-LOOK_AROUND = ["subtle", "standard", "wide", "xwide", "max"]
+LOOK_AROUND = ["subtle", "standard", "wide", "xwide", "max", "orbit"]
 UPLOAD_TTL_S = 15 * 60
 DOWNLOAD_TTL_S = 24 * 60 * 60
 MAX_WAIT_S = 55
@@ -73,7 +73,8 @@ def _gen_props() -> dict[str, Any]:
             "enum": LOOK_AROUND,
             "default": "standard",
             "description": "How far the viewer can turn with extended parallax: subtle ±15°, standard ±25°, "
-            "wide ±35°, xwide ±45°, max ±60° (wider is softer at the extremes).",
+            "wide ±35°, xwide ±45°, max ±60° (wider is softer at the extremes), orbit: a full 360° around "
+            "the subject, its back side generated (experimental).",
         },
         "prompt": {"type": "string", "description": "Optional text describing the scene, to guide the fill."},
     }

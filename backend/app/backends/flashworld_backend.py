@@ -22,6 +22,8 @@ WORKER = Path(__file__).with_name("flashworld_worker.py")
 # Look-around range -> FlashWorld camera sweep (± yaw; pitch is half of it).
 # Past ±35° more of the scene is invented, so it gets softer the further you turn.
 RANGE_DEG = {"subtle": 15.0, "standard": 25.0, "wide": 35.0, "xwide": 45.0, "max": 60.0}
+# "orbit": a full 360° turn around the subject, photo as first and last frame (experimental)
+ORBIT = "orbit"
 OOM_EXIT = 3
 
 
@@ -51,6 +53,7 @@ def run_flashworld(
     progress_cb: Any = None,
     focal_px: float | None = None,
     pct_range: tuple[int, int] = (20, 90),
+    orbit: bool = False,
 ) -> dict[str, Any]:
     """Run the FlashWorld worker (split over 2 GPUs -> 1 GPU -> CPU decoder on OOM).
 
@@ -98,6 +101,8 @@ def run_flashworld(
                 "--meta", str(meta_path), "--progress", str(prog_path),
                 "--deg", f"{deg:.1f}", "--prompt", prompt, *flags,
             ]
+            if orbit:
+                cmd.append("--orbit")
             if focal_px:
                 cmd += ["--focal-px", f"{focal_px:.4f}"]
             logger.info("FlashWorld attempt '%s' on GPU(s) %s", mode, visible)

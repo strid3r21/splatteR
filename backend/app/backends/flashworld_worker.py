@@ -1,7 +1,7 @@
 """Standalone FlashWorld worker (runs in /opt/flashworld-venv: torch 2.6 + pinned diffusers).
 
     /opt/flashworld-venv/bin/python flashworld_worker.py --image IMG --out-ply OUT.ply \
-        --meta OUT.json --progress PROGRESS.txt [--deg 25] [--prompt TEXT] [--offload-vae]
+        --meta OUT.json --progress PROGRESS.txt [--deg 25 | --orbit] [--prompt TEXT] [--offload-vae]
 
 FlashWorld (ICLR 2026) generates a whole 3D Gaussian scene from one image in a single
 pass, given a camera path: all views come out of one model, so the fill behind people
@@ -9,6 +9,12 @@ and past the frame edges is consistent across viewpoints. We give it a 24-camera
 that sweeps left/right and up/down around the photo's viewpoint (photo = middle frame)
 and export the Gaussians in the photo camera's frame with OpenCV axes (+x right, +y down,
 +z forward), the same convention as Apple SHARP scenes.
+
+--orbit instead turns the camera a full 360° around the subject. The photo is given as
+both the first and the last frame (the same pose): FlashWorld is a video model at heart,
+so the end of the path, far from frame 0 in time, would otherwise drift from the photo
+and leave a seam where the loop closes. The scene stays frozen in time (FlashWorld
+always generates static scenes).
 
 Exit code 3 = CUDA out of memory (the caller retries with --offload-vae).
 """
@@ -42,6 +48,21 @@ def _rot_y(t):
 
     c, s = math.cos(t), math.sin(t)
     return np.array([[c, 0, s], [0, 1, 0], [-s, 0, c]], dtype=np.float64)
+
+
+def plan_orbit(n: int = N_FRAMES, pivot: float = 1.0):
+    """OpenGL c2w matrices for a full turn around a pivot `pivot` units in front of the
+    photo camera. Frames 0 and n-1 are both the photo's pose (0° and 360°)."""
+    import numpy as np
+
+    out = []
+    for i in range(n):
+        rot = _rot_y(2 * math.pi * i / (n - 1))
+        c2w = np.eye(4)
+        c2w[:3, :3] = rot
+        c2w[:3, 3] = np.array([0.0, 0.0, -pivot]) + rot @ np.array([0.0, 0.0, pivot])
+        out.append(c2w)
+    return out
 
 
 def _quat_wxyz(m):
@@ -174,29 +195,43 @@ VAE_DEVICE_EXPR = 'self.device if not self.offload_vae else "cpu"'
 VAE_DEVICE_INIT = "        self.offload_transformer_during_vae = offload_transformer_during_vae\n"
 
 
+# generate() conditions one frame on the photo; let it take a list of frame indices
+# (orbit: first and last). `masks[:, idx] = 1` already works with a list.
+COND_LINE = "                condition_latents[:, :, image_index] = latent\n"
+COND_PATCH = (
+    "                condition_latents[:, :, image_index] = "
+    "latent.unsqueeze(2) if isinstance(image_index, list) else latent\n"
+)
+
+
 def load_patched_app():
-    """Import FlashWorld's app.py with one change: the VAE + 3D reconstruction decoder
-    can live on their own device (FLASHWORLD_VAE_DEVICE, e.g. a second GPU). Upstream
-    only offers "same GPU" (~24 GB peak: just over a 3090) or "CPU" (very slow)."""
-    import importlib.util
+    """Import FlashWorld's app.py with two changes, each applied only if its code is still
+    there: the VAE + 3D reconstruction decoder can live on their own device
+    (FLASHWORLD_VAE_DEVICE, e.g. a second GPU; upstream only offers "same GPU", ~24 GB
+    peak, just over a 3090, or "CPU", very slow), and the photo can condition several
+    frames. module.SPLATTER_MULTI_COND says whether the second one applied."""
     import types
 
     src = (FW_DIR / "app.py").read_text(encoding="utf-8")
-    if src.count(VAE_DEVICE_EXPR) != 10 or src.count(VAE_DEVICE_INIT) != 1:
+    if src.count(VAE_DEVICE_EXPR) == 10 and src.count(VAE_DEVICE_INIT) == 1:
+        src = src.replace(VAE_DEVICE_EXPR, "self.vae_device").replace(
+            VAE_DEVICE_INIT,
+            VAE_DEVICE_INIT
+            + '        self.vae_device = os.environ.get("FLASHWORLD_VAE_DEVICE") or '
+            + '(device if not offload_vae else "cpu")\n',
+        )
+    else:
         print("WARN FlashWorld app.py changed; split-GPU patch not applied", flush=True)
-        import app
-
-        return app
-    src = src.replace(VAE_DEVICE_EXPR, "self.vae_device").replace(
-        VAE_DEVICE_INIT,
-        VAE_DEVICE_INIT
-        + '        self.vae_device = os.environ.get("FLASHWORLD_VAE_DEVICE") or '
-        + '(device if not offload_vae else "cpu")\n',
-    )
+    multi = src.count(COND_LINE) == 1
+    if multi:
+        src = src.replace(COND_LINE, COND_PATCH)
+    else:
+        print("WARN FlashWorld app.py changed; the orbit can only condition its first frame", flush=True)
     module = types.ModuleType("app")
     module.__file__ = str(FW_DIR / "app.py")
     sys.modules["app"] = module
     exec(compile(src, str(FW_DIR / "app.py"), "exec"), module.__dict__)
+    module.SPLATTER_MULTI_COND = multi
     return module
 
 
@@ -215,6 +250,7 @@ def main() -> int:
     ap.add_argument("--meta", type=Path, required=True)
     ap.add_argument("--progress", type=Path, required=True)
     ap.add_argument("--deg", type=float, default=25.0)
+    ap.add_argument("--orbit", action="store_true", help="full 360° turn around the subject")
     ap.add_argument("--prompt", type=str, default="")
     ap.add_argument("--offload-vae", action="store_true")
     ap.add_argument("--split-gpus", action="store_true", help="VAE + 3D decoder on cuda:1")
@@ -312,7 +348,12 @@ def main() -> int:
     fx = fy = focal * scale
     cx, cy = (w0 / 2 - left) * scale, (h0 / 2 - top) * scale
 
-    c2ws, mid = plan_path(args.deg)
+    if args.orbit:
+        c2ws, mid = plan_orbit(), 0
+        cond = [0, N_FRAMES - 1] if getattr(fw_app, "SPLATTER_MULTI_COND", False) else 0
+    else:
+        c2ws, mid = plan_path(args.deg)
+        cond = mid
     cams = torch.stack([
         torch.tensor([*_quat_wxyz(c[:3, :3]), *c[:3, 3], fx / out_w, fy / out_h, cx / out_w, cy / out_h],
                      dtype=torch.float32)
@@ -320,10 +361,11 @@ def main() -> int:
     ])
     image = torch.from_numpy(np.array(img)).float().permute(2, 0, 1) / 255.0 * 2 - 1
 
-    progress(f"FlashWorld generating the 3D scene ({out_w}x{out_h}, ±{args.deg:.0f}°)...")
+    span = "360° orbit" if args.orbit else f"±{args.deg:.0f}°"
+    progress(f"FlashWorld generating the 3D scene ({out_w}x{out_h}, {span})...")
     t1 = time.time()
     try:
-        scene_params, _ref_w2c, t_norm = system.generate(cams, N_FRAMES, image, args.prompt, mid, out_h, out_w)
+        scene_params, _ref_w2c, t_norm = system.generate(cams, N_FRAMES, image, args.prompt, cond, out_h, out_w)
     except torch.OutOfMemoryError as exc:
         print(f"ERROR CUDA out of memory while generating ({vram_report(torch)}): {str(exc).splitlines()[0]}", flush=True)
         return 3
@@ -378,7 +420,8 @@ def main() -> int:
     depth = float(np.median(z[centre])) if int(centre.sum()) > 50 else float(np.median(z[z > 0]))
     args.meta.write_text(json.dumps({
         "splats": int(n), "subject_depth": depth, "width": out_w, "height": out_h,
-        "focal_px": fx, "deg": args.deg, "offload_vae": bool(args.offload_vae),
+        "focal_px": fx, "deg": 360.0 if args.orbit else args.deg, "orbit": bool(args.orbit),
+        "conditioned_frames": cond if isinstance(cond, list) else [cond], "offload_vae": bool(args.offload_vae),
     }), encoding="utf-8")
     print(f"DONE {n} splats, subject depth {depth:.3f}", flush=True)
     return 0

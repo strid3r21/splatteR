@@ -769,11 +769,16 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
                 <option value="wide">Wide · ±35°</option>
                 <option value="xwide">Extra wide · ±45°</option>
                 <option value="max">Maximum · ±60°</option>
+                <option value="orbit">Full orbit · 360° (experimental)</option>
               </select>
               <p className="field-hint">
-                {parallaxStrength === "xwide" || parallaxStrength === "max"
-                  ? "Past ±35° more of the scene is invented, so the fill gets softer the further you turn. "
-                  : ""}
+                {parallaxStrength === "orbit"
+                  ? "FlashWorld circles all the way around the subject, frozen in time, with the photo as its first and " +
+                    "last frame, and generates the back and the rest of the room. The front stays SHARP's; the far side " +
+                    "is softer and made up, and may not work for every photo. "
+                  : parallaxStrength === "xwide" || parallaxStrength === "max"
+                    ? "Past ±35° more of the scene is invented, so the fill gets softer the further you turn. "
+                    : ""}
                 About 4 minutes on a 3090; uses both GPUs when free. First use downloads ~50 GB.
               </p>
             </div>

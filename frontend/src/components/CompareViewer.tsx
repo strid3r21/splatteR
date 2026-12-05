@@ -34,13 +34,14 @@ export function linkCamera(d: Pane, f: Pane, pos: THREE.Vector3, quat: THREE.Qua
 }
 
 const RANGE_DEG: Record<string, number> = { subtle: 15, standard: 25, wide: 35, xwide: 45, max: 60 };
+const rangeLabel = (s: unknown) => (s === "orbit" ? "360° orbit" : `±${RANGE_DEG[s as string] ?? 25}°`);
 
 /** Human summary of the settings that distinguish two runs of the same photo. */
 function describe(scene: SceneRecord): string {
   const p: Record<string, any> = scene.params ?? {};
   const bits: string[] = [];
   if (scene.backend === "sharp") {
-    bits.push(p.extended_parallax ? `extended parallax (±${RANGE_DEG[p.parallax_strength] ?? 25}°)` : "plain");
+    bits.push(p.extended_parallax ? `extended parallax (${rangeLabel(p.parallax_strength)})` : "plain");
   } else if (scene.backend === "video_orbit") {
     if (p.orbit_frames) bits.push(`${p.orbit_frames} frames`);
     if (p.iterations) bits.push(`${p.iterations} iters`);

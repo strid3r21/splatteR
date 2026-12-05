@@ -199,6 +199,17 @@ def plan_views_8(pivot_depth: float, deg: float) -> list[tuple[str, np.ndarray]]
     return out
 
 
+def orbit_view(pivot_depth: float, deg: float) -> np.ndarray:
+    """Camera turned `deg` around the pivot (OpenCV axes), still looking at it."""
+    rot = _rot_y(math.radians(deg))
+    c2w = np.eye(4, dtype=np.float32)
+    c2w[:3, :3] = rot
+    c2w[:3, 3] = np.array([0.0, 0.0, pivot_depth], dtype=np.float32) + rot @ np.array(
+        [0.0, 0.0, -pivot_depth], dtype=np.float32
+    )
+    return c2w
+
+
 def load_ply_splats(path: Path) -> Splats:
     """Standard 3DGS .ply (log scales, logit opacity, SH DC colour) -> Splats."""
     from plyfile import PlyData
@@ -255,12 +266,18 @@ def _flashworld_fill(
     704x480 it is much softer than SHARP. Its splats are scale-matched to SHARP on the
     pixels both see, then kept only where they fill a gap in one of 8 nearby views and
     never sit in front of a SHARP surface in any of them.
+
+    Full orbit: FlashWorld turns 360° around the subject, and everything SHARP can't
+    see from the photo (the back of the subject, the far side of the room) is kept from
+    FlashWorld, still never in front of a SHARP surface seen from the front.
     """
-    from .flashworld_backend import RANGE_DEG, run_flashworld
+    from .flashworld_backend import ORBIT, RANGE_DEG, run_flashworld
 
     cancel = params.get("_cancel_event")
     gpu_index = int(params.get("gpu_index") or 0)
-    fw_deg = RANGE_DEG.get(str(params.get("parallax_strength", "standard")), 25.0)
+    strength = str(params.get("parallax_strength", "standard"))
+    orbit = strength == ORBIT
+    fw_deg = 360.0 if orbit else RANGE_DEG.get(strength, 25.0)
     scene_dir = output_ply_path.parent
 
     report(15, "Running FlashWorld for a consistent fill (first run downloads ~50 GB)...")
@@ -269,12 +286,15 @@ def _flashworld_fill(
         image_path, fw_ply, gpu_index=gpu_index, deg=fw_deg,
         prompt=str(params.get("prompt") or "").strip(), cancel=cancel,
         progress_cb=params.get("_progress_cb"), focal_px=f_px, pct_range=(15, 75),
+        orbit=orbit,
     )
     check_cancelled(cancel)
     fw = load_ply_splats(fw_ply)
 
     report(78, "Finding SHARP's gaps and aligning FlashWorld to the photo...")
-    views = plan_views_8(pivot, fw_deg * 0.85)
+    # gap / overlap checks from the front: within ±50° for the orbit (beyond that SHARP
+    # has nothing of its own to protect)
+    views = plan_views_8(pivot, (50.0 if orbit else fw_deg) * 0.85)
     eye = np.eye(4, dtype=np.float32)
     renderer = _Renderer(main, gpu_index)
     try:
@@ -326,7 +346,14 @@ def _flashworld_fill(
     # (the dark streaks along arms/legs); fill content never needs those.
     s_sorted = np.sort(fw.scales, axis=-1)
     needle = s_sorted[:, 2] > NEEDLE_RATIO * np.maximum(s_sorted[:, 1], 1e-9)
-    keep = fills & ~covers & ~needle & (fw.means[:, 2] > 0.05 * pivot) & (fw.opacity > 0.01)
+    if orbit:
+        # On (or in front of) SHARP's surface in the photo: SHARP has it, sharper.
+        # Everything else (hidden behind SHARP's surfaces, outside the frame, behind the
+        # camera) is FlashWorld's: the subject's back and the rest of the room.
+        seen = in_frame & (z > 1e-3) & (a_f > 0.5) & (z < 1.05 * d_f)
+        keep = (fills | ~seen) & ~covers & ~needle & (fw.opacity > 0.01)
+    else:
+        keep = fills & ~covers & ~needle & (fw.means[:, 2] > 0.05 * pivot) & (fw.opacity > 0.01)
     new = fw.subset(keep)
     sheet = rubber_sheet_splats(main, side)
     base = main.subset(~sheet)
@@ -353,6 +380,17 @@ def _flashworld_fill(
                 overlay[hole] = overlay[hole] * 0.4 + np.array([1.0, 0.1, 0.1]) * 0.6
                 rows.append(np.concatenate([rgb, overlay, after], axis=1))
                 Image.fromarray((after * 255).astype(np.uint8)).save(out_dir / f"{name}.jpg", quality=90)
+            if orbit:  # "FlashWorld alone | merged" from the sides and the back
+                fwr = _Renderer(fw, gpu_index)
+                try:
+                    for deg in (90, 180, 270):
+                        c2w = orbit_view(pivot, deg)
+                        fw_only, _, _ = fwr.render(c2w, k_r, wr, hr)
+                        after, _, _ = mr.render(c2w, k_r, wr, hr)
+                        rows.append(np.concatenate([fw_only, np.zeros_like(after), after], axis=1))
+                        Image.fromarray((after * 255).astype(np.uint8)).save(out_dir / f"orbit_{deg}.jpg", quality=90)
+                finally:
+                    fwr.close()
         finally:
             mr.close()
         Image.fromarray((np.concatenate(rows, 0) * 255).astype(np.uint8)).save(

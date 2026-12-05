@@ -51,7 +51,7 @@ sysstats.prime()
 SCENE_ID_RE = re.compile(r"[0-9a-f]{12}")
 VIDEO_FILE_RE = re.compile(r"manifest\.json|f\d{4}\.sv16|static\.sv16|audio\.m4a")
 VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".webm", ".mkv"}
-PARALLAX_STRENGTHS = {"subtle", "standard", "wide", "xwide", "max"}
+PARALLAX_STRENGTHS = {"subtle", "standard", "wide", "xwide", "max", "orbit"}
 
 if not settings.ADMIN_PASSWORD_EXPLICIT:
     logging.getLogger("splatter").warning(
