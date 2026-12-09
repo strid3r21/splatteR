@@ -210,6 +210,8 @@ export interface VideoSettings {
   cleanEdges?: boolean;
   bgFill?: boolean;
   stableDepth?: boolean;
+  /** 3D video: keep the background or cut everything but the subject away */
+  videoBackground?: "keep" | "remove";
 }
 
 function appendVideoSettings(form: FormData, v: VideoSettings): void {
@@ -236,6 +238,7 @@ function appendVideoSettings(form: FormData, v: VideoSettings): void {
       if (v.cleanEdges !== undefined) form.set("clean_edges", String(v.cleanEdges));
       if (v.bgFill !== undefined) form.set("bg_fill", String(v.bgFill));
       if (v.stableDepth !== undefined) form.set("stable_depth", String(v.stableDepth));
+      if (v.videoBackground) form.set("video_background", v.videoBackground);
     }
   }
 }

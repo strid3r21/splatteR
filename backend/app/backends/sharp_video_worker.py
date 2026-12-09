@@ -73,6 +73,10 @@ def pack_sv16(
     return header + out.tobytes()
 
 
+# Subject only: a second-layer splat further than this times the first layer's depth
+# is background seen past the subject's edge, not the subject itself.
+SUBJECT_DEPTH_RATIO = 1.25
+
 VDA_REPO = "depth-anything/Video-Depth-Anything-Large"
 VDA_REV = "7aafbcb5c6af0bac741aad2b6471894fb4761afa"
 VDA_FILE = "video_depth_anything_vitl.pth"
@@ -119,6 +123,7 @@ def main() -> int:
     ap.add_argument("--stable-depth", action="store_true", help="Video Depth Anything correction")
     ap.add_argument("--vda-dir", type=str, default="/opt/video-depth-anything")
     ap.add_argument("--static-iters", type=int, default=5000)
+    ap.add_argument("--subject-only", action="store_true", help="cut away everything but the subject")
     args = ap.parse_args()
 
     import torch
@@ -179,10 +184,24 @@ def main() -> int:
     s = max(1.0, float(args.stride))
     stats: dict = {"clean_edges": bool(args.clean_edges)}
 
+    # Subject only: soft mattes per frame; no background plate or static scene is built
+    mattes = None
+    if args.subject_only:
+        print("STAGE cutting out the subject", flush=True)
+        from backend.app.backends.subject_matting import SubjectMatter, clean_matte
+
+        matter = SubjectMatter(0)
+        try:
+            mattes = [clean_matte(matter(Image.fromarray(im))) for im in images]
+        finally:
+            matter.close()
+        stats["subject_only"] = True
+        stats["subject_coverage_pct"] = round(100 * float(np.median([(m > 0.5).mean() for m in mattes])), 2)
+
     # 2) Subject mattes + fixed-camera check + clean background plate
     masks = None
     plate = None
-    if args.bg_fill:
+    if args.bg_fill and mattes is None:
         try:
             print("STAGE cutting out the moving subject", flush=True)
             from backend.app.backends.subject_matting import SubjectMatter
@@ -235,6 +254,20 @@ def main() -> int:
     predictor.eval().to(device)
     print(f"LOADED {time.time() - t0:.1f}s", flush=True)
 
+    def run_sharp(img: np.ndarray, f_override: float | None = None):
+        f_px = f_override or float(sharp_io.convert_focallength(w, h, args.focal_35mm))
+        g, mult = predict_thinned(img, f_px, s)
+        n = math.isqrt(g.mean_vectors.shape[1] // 2)
+        return (
+            g.mean_vectors[0].float().cpu().numpy(),
+            (g.singular_values[0] * mult).float().cpu().numpy(),
+            g.quaternions[0].float().cpu().numpy(),
+            cs_utils.linearRGB2sRGB(g.colors[0]).clamp(0, 1).float().cpu().numpy(),
+            g.opacities[0].float().cpu().numpy().reshape(-1),
+            n,
+            f_px,
+        )
+
     # Moving camera: one fused static scene + per-frame moving subjects
     if masks is not None and plate is None and stats.get("camera_static") is False:
         from backend.app.backends.video_moving import build_moving_scene
@@ -276,20 +309,6 @@ def main() -> int:
         for f in args.out.glob("f*.sv16"):
             f.unlink()
         (args.out / "static.sv16").unlink(missing_ok=True)
-
-    def run_sharp(img: np.ndarray, f_override: float | None = None):
-        f_px = f_override or float(sharp_io.convert_focallength(w, h, args.focal_35mm))
-        g, mult = predict_thinned(img, f_px, s)
-        n = math.isqrt(g.mean_vectors.shape[1] // 2)
-        return (
-            g.mean_vectors[0].float().cpu().numpy(),
-            (g.singular_values[0] * mult).float().cpu().numpy(),
-            g.quaternions[0].float().cpu().numpy(),
-            cs_utils.linearRGB2sRGB(g.colors[0]).clamp(0, 1).float().cpu().numpy(),
-            g.opacities[0].float().cpu().numpy().reshape(-1),
-            n,
-            f_px,
-        )
 
     # VDA disparity -> SHARP depth mapping, fitted once on the first frames
     ab = None
@@ -358,7 +377,23 @@ def main() -> int:
             k = depth_ema / max(med, 1e-6)
             means, scales = means * k, scales * k
 
-        if bg is not None and masks is not None:
+        if mattes is not None:
+            # Subject only: pixels on the matte, opacity softened by it at the edges. The
+            # second layer is what SHARP guesses lies behind; keep it only where it stays
+            # on the subject (close behind the first layer), not the background beyond it.
+            a_grid = ve.grid_sample((mattes[i] * 255).astype(np.uint8), n).astype(np.float32).reshape(-1) / 255.0
+            z = means[:, 2]
+            near = np.concatenate([np.ones(nn, bool), z[nn:] < SUBJECT_DEPTH_RATIO * z[:nn]])
+            keep &= np.concatenate([a_grid, a_grid]) > 0.5
+            keep &= near
+            opa = opa * np.concatenate([a_grid, a_grid])
+            if not keep.any():
+                # nothing found in this frame: one invisible splat keeps the file valid
+                keep[0] = True
+                opa = opa.copy()
+                opa[0] = 0.0
+            means, scales, quats, rgb, opa = means[keep], scales[keep], quats[keep], rgb[keep], opa[keep]
+        elif bg is not None and masks is not None:
             # Subject only from this frame; everything else from the shared background
             import cv2
 
