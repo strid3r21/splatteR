@@ -118,6 +118,8 @@ class SharpVideoBackend(SplatBackend):
         clean_edges = _as_bool(params.get("clean_edges", True))
         bg_fill = _as_bool(params.get("bg_fill", True))
         stable_depth = _as_bool(params.get("stable_depth", True))
+        # "remove": every frame keeps only the cut-out subject (no background, no plate)
+        subject_only = params.get("video_background") == "remove"
         max_frames = int(round(fps * duration_s))
 
         out_dir = output_ply_path.parent / VIDEO_DIR_NAME
@@ -168,7 +170,9 @@ class SharpVideoBackend(SplatBackend):
                 ]
                 if clean_edges:
                     cmd.append("--clean-edges")
-                if bg_fill:
+                if subject_only:
+                    cmd.append("--subject-only")
+                elif bg_fill:
                     cmd.append("--bg-fill")
                 if stable_depth:
                     cmd.append("--stable-depth")
@@ -178,7 +182,7 @@ class SharpVideoBackend(SplatBackend):
                 def poll() -> None:
                     done = len(list(out_dir.glob("f*.sv16"))) if out_dir.exists() else 0
                     pct = 10 + int(85 * done / max(1, n_frames))
-                    if done == 0 and (stable_depth or bg_fill):
+                    if done == 0 and (stable_depth or bg_fill or subject_only):
                         report(9, "Preparing: consistent depth and subject cut-outs for the clip...")
                     else:
                         report(pct, f"SHARP 3D video: frame {done}/{n_frames}")

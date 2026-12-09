@@ -1018,7 +1018,7 @@ def _video_params(
     video_mode: str = "3d_video", orbit_frames: int = 48, iterations: int = 5000,
     train_res: int = 960, subject_only: bool = True,
     clean_edges: bool = True, bg_fill: bool = True, stable_depth: bool = True,
-    target_splats: int = 500_000, orbit_background: str = "",
+    target_splats: int = 500_000, orbit_background: str = "", video_background: str = "keep",
 ) -> dict[str, Any]:
     orbit = video_mode == "orbit"
     # Orbit videos: "remove" (subject only), "keep" (backdrop behind the subject) or
@@ -1031,6 +1031,8 @@ def _video_params(
         "clean_edges": bool(clean_edges),
         "bg_fill": bool(bg_fill),
         "stable_depth": bool(stable_depth),
+        # 3D video: "keep" the background or "remove" it (subject only)
+        "video_background": "remove" if video_background == "remove" and not orbit else "keep",
         "video_mode": "orbit" if orbit else "3d_video",
         "orbit_frames": max(16, min(96, int(orbit_frames))),
         "iterations": max(1500, min(10000, int(iterations))),
@@ -1098,6 +1100,7 @@ async def generate_video_scene(
     bg_fill: bool = Form(default=True),
     stable_depth: bool = Form(default=True),
     target_splats: int = Form(default=500_000),
+    video_background: str = Form(default="keep"),
     user: UserRecord = Depends(get_current_user),
 ) -> SceneRecord:
     src = _media_source(media_path, VIDEO_EXTS) if media_path else None
@@ -1130,6 +1133,7 @@ async def generate_video_scene(
             fps, start_s, duration_s, density, focal_35mm, _requested_gpu(gpu, gpu_index),
             video_mode, orbit_frames, iterations, train_res, subject_only,
             clean_edges, bg_fill, stable_depth, target_splats, orbit_background,
+            video_background,
         )
         # ffmpeg thumbnail runs off the event loop
         return await asyncio.to_thread(
@@ -1172,6 +1176,7 @@ async def retry_scene(
     bg_fill: bool = Form(default=True),
     stable_depth: bool = Form(default=True),
     target_splats: int = Form(default=500_000),
+    video_background: str = Form(default="keep"),
     user: UserRecord = Depends(get_current_user),
 ) -> SceneRecord:
     """Re-run a scene's input photo or video as a NEW scene with new settings, leaving
@@ -1190,6 +1195,7 @@ async def retry_scene(
             fps, start_s, duration_s, density, focal_35mm, _requested_gpu(gpu, gpu_index),
             mode, orbit_frames, iterations, train_res, subject_only,
             clean_edges, bg_fill, stable_depth, target_splats, orbit_background,
+            video_background,
         )
         params["retry_of"] = scene_id
         try:

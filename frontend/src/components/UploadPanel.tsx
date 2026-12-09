@@ -35,6 +35,7 @@ export interface VideoOptions {
   cleanEdges: boolean;
   bgFill: boolean;
   stableDepth: boolean;
+  videoBackground: "keep" | "remove";
 }
 
 const ORBIT_MAX_S = 30;
@@ -140,6 +141,7 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
   const [cleanEdges, setCleanEdges] = useState(true);
   const [bgFill, setBgFill] = useState(true);
   const [stableDepth, setStableDepth] = useState(true);
+  const [videoBackground, setVideoBackground] = useState<"keep" | "remove">("keep");
 
   const isRetry = Boolean(retrySource && !file);
   const videoMode = file ? isVideoFile(file) : Boolean(isRetry && retrySource?.kind === "video");
@@ -173,6 +175,7 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
       setCleanEdges(p.clean_edges !== false);
       setBgFill(p.bg_fill !== false);
       setStableDepth(p.stable_depth !== false);
+      setVideoBackground(p.video_background === "remove" ? "remove" : "keep");
       if (typeof p.target_splats === "number") setTargetSplats(p.target_splats);
       if (p.density === "light" || p.density === "standard" || p.density === "dense" || p.density === "custom") {
         setVideoDensity(p.density);
@@ -295,6 +298,7 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
         cleanEdges,
         bgFill,
         stableDepth,
+        videoBackground,
       },
       file,
       mediaPath: mediaPick?.path,
@@ -671,10 +675,28 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
               lower frame rate or a shorter clip will help.
             </div>
           )}
+          <div className="field-group">
+            <label htmlFor="video-bg">Background</label>
+            <select
+              id="video-bg"
+              value={videoBackground}
+              onChange={(e) => setVideoBackground(e.target.value as "keep" | "remove")}
+            >
+              <option value="keep">Keep</option>
+              <option value="remove">Remove (subject only)</option>
+            </select>
+            {videoBackground === "remove" && (
+              <div className="field-hint">
+                Only the person / object, cut out in every frame, on transparent space.
+              </div>
+            )}
+          </div>
+          {videoBackground === "keep" && (
           <label className="check-row">
             <input type="checkbox" checked={bgFill} onChange={(e) => setBgFill(e.target.checked)} />
             <span>Build one 3D scene from all frames (fills behind people; fixed or moving camera)</span>
           </label>
+          )}
           <label className="check-row">
             <input type="checkbox" checked={cleanEdges} onChange={(e) => setCleanEdges(e.target.checked)} />
             <span>Clean depth edges (remove stretched “rubber sheet” splats)</span>
@@ -683,6 +705,7 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
             <input type="checkbox" checked={stableDepth} onChange={(e) => setStableDepth(e.target.checked)} />
             <span>Steady depth over time (Video Depth Anything)</span>
           </label>
+          {videoBackground === "keep" && (
           <p className="field-hint">
             Fixed camera: a clean background plate is built from what each frame shows behind
             moving people. Moving camera: the cameras are recovered and everything that stays
@@ -690,6 +713,7 @@ export const UploadPanel: React.FC<UploadPanelProps> = ({
             around it), with only the moving people per frame. Moving shots take a few extra
             minutes (camera tracking + training).
           </p>
+          )}
           {!activeBackendObj?.available && activeBackendObj?.reason && (
             <div className="backend-reason">{activeBackendObj.reason}</div>
           )}
